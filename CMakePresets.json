@@ -1,0 +1,26 @@
+{
+  "version": 6,
+  "configurePresets": [
+    { "name": "base", "hidden": true, "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}" },
+    { "name": "linux-debug", "inherits": "base",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" } },
+    { "name": "linux-asan", "inherits": "base",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "TG_SANITIZE": "ON" } },
+    { "name": "linux-release", "inherits": "base",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" } },
+    { "name": "qnx-x86_64", "inherits": "base",
+      "toolchainFile": "${sourceDir}/cmake/qnx.cmake",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "QNX_ARCH": "x86_64" } },
+    { "name": "qnx-aarch64le", "inherits": "base",
+      "toolchainFile": "${sourceDir}/cmake/qnx.cmake",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "QNX_ARCH": "aarch64le" } }
+  ],
+  "buildPresets": [
+    { "name": "linux-debug",   "configurePreset": "linux-debug" },
+    { "name": "linux-asan",    "configurePreset": "linux-asan" },
+    { "name": "linux-release", "configurePreset": "linux-release" },
+    { "name": "qnx-x86_64",    "configurePreset": "qnx-x86_64" },
+    { "name": "qnx-aarch64le", "configurePreset": "qnx-aarch64le" }
+  ]
+}
