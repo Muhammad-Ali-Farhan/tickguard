@@ -7,6 +7,7 @@
 #include <sys/dispatch.h>
 #include <sys/iomsg.h>
 #include <sys/neutrino.h>
+#include <signal.h>
 
 #include <atomic>
 #include <cerrno>

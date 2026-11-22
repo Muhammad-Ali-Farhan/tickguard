@@ -8,6 +8,12 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 add_compile_options(-Wall -Wextra -Wpedantic -Werror=return-type)
 
+# -std=c++20 defines __STRICT_ANSI__, which makes the QNX headers hide POSIX and QNX
+# extensions (sigaction, nanosleep, ...). _QNX_SOURCE turns them back on.
+if(CMAKE_SYSTEM_NAME STREQUAL "QNX")
+  add_compile_definitions(_QNX_SOURCE)
+endif()
+
 option(TG_SANITIZE "Build with ASan + UBSan (Linux only)" OFF)
 if(TG_SANITIZE)
   if(CMAKE_SYSTEM_NAME STREQUAL "QNX")
