@@ -7,9 +7,14 @@
 #include <sys/mman.h>
 
 #include <cerrno>
+#include <cstdint>
 #include <cstring>
 #include <stdexcept>
 #include <string>
+
+#if defined(__QNX__)
+#include <sys/neutrino.h>
+#endif
 
 namespace tg::rt {
 
@@ -22,6 +27,46 @@ inline void set_fifo_priority(int priority) {
         throw std::runtime_error("pthread_setschedparam(SCHED_FIFO, " + std::to_string(priority) +
                                  ") failed: " + std::strerror(error));
     }
+}
+
+// The priority the calling thread is running at right now. On QNX this is
+// sched_curpriority, which includes priority inherited from a message sender;
+// sched_priority is only the assigned priority.
+inline int current_priority() {
+    sched_param param{};
+    int policy = 0;
+    const int error = pthread_getschedparam(pthread_self(), &policy, &param);
+    if (error != 0) {
+        throw std::runtime_error(std::string("pthread_getschedparam failed: ") + std::strerror(error));
+    }
+#if defined(__QNX__)
+    return param.sched_curpriority;
+#else
+    return param.sched_priority;
+#endif
+}
+
+// Restrict the calling thread to one CPU.
+inline void pin_to_cpu(unsigned cpu) {
+    if (cpu >= 32) {
+        throw std::invalid_argument("CPU index must be below 32.");
+    }
+#if defined(__QNX__)
+    const auto runmask = static_cast<std::uintptr_t>(1u << cpu);
+    if (ThreadCtl(_NTO_TCTL_RUNMASK, reinterpret_cast<void*>(runmask)) == -1) {
+        throw std::runtime_error("ThreadCtl(_NTO_TCTL_RUNMASK, cpu " + std::to_string(cpu) +
+                                 ") failed: " + std::strerror(errno));
+    }
+#else
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    CPU_SET(cpu, &set);
+    const int error = pthread_setaffinity_np(pthread_self(), sizeof(set), &set);
+    if (error != 0) {
+        throw std::runtime_error("pthread_setaffinity_np(cpu " + std::to_string(cpu) +
+                                 ") failed: " + std::strerror(error));
+    }
+#endif
 }
 
 // Lock current and future pages in RAM so page faults cannot add latency.

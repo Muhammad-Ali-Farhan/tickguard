@@ -47,7 +47,7 @@ add_executable(tg_strategy apps/tg_strategy/main.cpp)
 target_link_libraries(tg_strategy PRIVATE tickguard_core)
 
 add_executable(tg_tests tests/test_main.cpp tests/replay_tests.cpp tests/risk_tests.cpp tests/model_tests.cpp
-                        tests/pipeline_tests.cpp)
+                        tests/pipeline_tests.cpp tests/rt_tests.cpp)
 target_link_libraries(tg_tests PRIVATE tickguard_core Threads::Threads)
 # Golden model vectors; on a target without the source tree, set TG_DATA_DIR instead.
 target_compile_definitions(tg_tests PRIVATE TG_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
@@ -62,6 +62,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "QNX")
 
   add_executable(tg_kill tools/tg_kill/main.cpp)
   target_link_libraries(tg_kill PRIVATE tickguard_core)
+
+  add_executable(tg_inversion apps/tg_inversion/main.cpp)
+  target_link_libraries(tg_inversion PRIVATE tickguard_core Threads::Threads)
 endif()
 
 enable_testing()

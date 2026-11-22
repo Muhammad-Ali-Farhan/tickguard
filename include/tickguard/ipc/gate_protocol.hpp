@@ -20,6 +20,10 @@ inline constexpr std::uint16_t OrderMessageType = 0x4001;
 inline constexpr int KillPulseOffset = 0;
 inline constexpr int ResumePulseOffset = 1;
 
+// OrderReply::gate_flags bits.
+inline constexpr std::uint16_t GateFlagFixedPriority = 1;   // channel has _NTO_CHF_FIXED_PRIORITY
+inline constexpr std::uint16_t GateFlagReportsPriority = 2; // served_priority is filled in
+
 struct OrderRequest {
     std::uint16_t type{OrderMessageType};
     std::uint16_t side{0};            // risk::Side
@@ -33,7 +37,8 @@ struct OrderRequest {
 struct OrderReply {
     std::uint64_t client_order_id{0};
     std::uint32_t verdict{0};         // risk::Verdict
-    std::uint32_t reserved{0};
+    std::uint16_t gate_flags{0};      // GateFlag* bits
+    std::uint16_t served_priority{0}; // priority the gate thread ran at for this request
     std::uint64_t gate_received_ticks{0};
     std::uint64_t kill_engaged_ticks{0};  // 0 unless the kill switch is engaged
     std::int64_t position_after{0};

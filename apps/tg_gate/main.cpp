@@ -3,8 +3,11 @@
 // answers with MsgReply(). A kill-switch pulse (MsgSendPulse) engages the kill
 // switch; a resume pulse releases it. QNX message passing gives the gate thread
 // the sender's priority while it serves a request (priority inheritance).
+// --fixed-priority creates the channel with _NTO_CHF_FIXED_PRIORITY, which turns
+// that inheritance off; it is the "B" side of the priority-inversion experiment.
 
 #include <sys/dispatch.h>
+#include <sys/iofunc.h>
 #include <sys/iomsg.h>
 #include <sys/neutrino.h>
 #include <signal.h>
@@ -48,8 +51,9 @@ std::uint64_t parse_u64(const char* text) {
 
 void usage() {
     std::fprintf(stderr,
-                 "usage: tg_gate [--priority N] [--max-orders-per-sec N] [--max-position-btc N]\n"
-                 "               [--max-order-btc N] [--lock-memory]\n");
+                 "usage: tg_gate [--priority N] [--cpu N] [--fixed-priority] [--report-priority]\n"
+                 "               [--max-orders-per-sec N] [--max-position-btc N] [--max-order-btc N]\n"
+                 "               [--lock-memory]\n");
 }
 
 }  // namespace
@@ -59,6 +63,9 @@ int main(int argc, char** argv) {
         tg::risk::Limits limits;
         int priority = 0;
         bool lock_memory = false;
+        bool fixed_priority = false;
+        bool report_priority = false;
+        int cpu = -1;
         for (int index = 1; index < argc; ++index) {
             const std::string_view arg = argv[index];
             const bool has_value = index + 1 < argc;
@@ -70,6 +77,12 @@ int main(int argc, char** argv) {
                 limits.max_abs_position = parse_u64(argv[++index]) * tg::l2::QuantityScale;
             } else if (arg == "--max-order-btc" && has_value) {
                 limits.max_order_quantity = parse_u64(argv[++index]) * tg::l2::QuantityScale;
+            } else if (arg == "--cpu" && has_value) {
+                cpu = static_cast<int>(parse_u64(argv[++index]));
+            } else if (arg == "--fixed-priority") {
+                fixed_priority = true;
+            } else if (arg == "--report-priority") {
+                report_priority = true;
             } else if (arg == "--lock-memory") {
                 lock_memory = true;
             } else {
@@ -79,6 +92,9 @@ int main(int argc, char** argv) {
         }
         if (priority > 0) {
             tg::rt::set_fifo_priority(priority);
+        }
+        if (cpu >= 0) {
+            tg::rt::pin_to_cpu(static_cast<unsigned>(cpu));
         }
         if (lock_memory) {
             tg::rt::lock_memory();
@@ -91,13 +107,38 @@ int main(int argc, char** argv) {
         sigaction(SIGINT, &action, nullptr);
         sigaction(SIGTERM, &action, nullptr);
 
-        name_attach_t* attach = name_attach(nullptr, tg::ipc::GateName, 0);
+        // Create the channel here instead of letting name_attach() do it, so the two
+        // experiment modes differ by exactly one flag. The other three are the flags
+        // name_attach() sets on a channel it creates itself.
+        unsigned channel_flags = _NTO_CHF_DISCONNECT | _NTO_CHF_COID_DISCONNECT | _NTO_CHF_UNBLOCK;
+        if (fixed_priority) {
+            channel_flags |= _NTO_CHF_FIXED_PRIORITY;
+        }
+        const int chid = ChannelCreate(channel_flags);
+        if (chid == -1) {
+            std::fprintf(stderr, "tg_gate: ChannelCreate failed: %s\n", std::strerror(errno));
+            return 1;
+        }
+        dispatch_t* dispatch = dispatch_create_channel(chid, 0);
+        if (dispatch == nullptr) {
+            std::fprintf(stderr, "tg_gate: dispatch_create_channel failed: %s\n", std::strerror(errno));
+            return 1;
+        }
+        name_attach_t* attach = name_attach(dispatch, tg::ipc::GateName, 0);
         if (attach == nullptr) {
             std::fprintf(stderr, "tg_gate: name_attach failed: %s\n", std::strerror(errno));
             return 1;
         }
-        std::printf("tg_gate: listening as /dev/name/local/%s (chid=%d, priority=%d)\n", tg::ipc::GateName,
-                    attach->chid, priority);
+        if (attach->chid != chid) {
+            std::fprintf(stderr, "tg_gate: name_attach used channel %d, expected %d\n", attach->chid, chid);
+            return 1;
+        }
+        std::uint16_t gate_flags = 0;
+        gate_flags |= fixed_priority ? tg::ipc::GateFlagFixedPriority : 0;
+        gate_flags |= report_priority ? tg::ipc::GateFlagReportsPriority : 0;
+        std::printf("tg_gate: listening as /dev/name/local/%s (chid=%d, priority=%d, cpu=%d, "
+                    "priority inheritance %s)\n",
+                    tg::ipc::GateName, chid, priority, cpu, fixed_priority ? "OFF" : "ON");
         std::fflush(stdout);
 
         tg::risk::RiskEngine engine(limits);
@@ -158,6 +199,10 @@ int main(int argc, char** argv) {
             reply.gate_received_ticks = received_ticks;
             reply.kill_engaged_ticks = kill_engaged_ticks;
             reply.position_after = engine.position();
+            reply.gate_flags = gate_flags;
+            if (report_priority) {
+                reply.served_priority = static_cast<std::uint16_t>(tg::rt::current_priority());
+            }
             MsgReply(rcvid, EOK, &reply, sizeof(reply));
         }
 
