@@ -53,6 +53,73 @@ struct Event {
     BoundaryReason boundary_reason{BoundaryReason::connection_start};
 };
 
+namespace detail {
+
+inline void decode_levels(const std::byte* source, std::uint32_t count, std::vector<Level>& output) {
+    output.resize(count);
+    for (std::uint32_t index = 0; index < count; ++index) {
+        LevelRecord record{};
+        std::memcpy(&record, source + index * sizeof(LevelRecord), sizeof(record));
+        output[index] = Level{record.price, record.quantity};
+    }
+}
+
+}  // namespace detail
+
+// Decode the event starting at `offset` of an already validated recording into
+// `event`, reusing its buffers. Returns the offset of the following event.
+inline std::size_t decode_event(std::span<const std::byte> recording, std::size_t offset, Event& event) {
+    EventHeader header{};
+    std::memcpy(&header, recording.data() + offset, sizeof(header));
+    const auto* levels = recording.data() + offset + sizeof(EventHeader);
+
+    event.type = static_cast<EventType>(header.type);
+    event.receipt_timestamp_ns = header.receipt_timestamp_ns;
+    switch (event.type) {
+    case EventType::snapshot:
+        event.snapshot.receipt_timestamp_ns = header.receipt_timestamp_ns;
+        event.snapshot.last_update_id = header.final_id;
+        detail::decode_levels(levels, header.bid_count, event.snapshot.bids);
+        detail::decode_levels(levels + header.bid_count * sizeof(LevelRecord), header.ask_count,
+                              event.snapshot.asks);
+        break;
+    case EventType::depth:
+        event.depth.receipt_timestamp_ns = header.receipt_timestamp_ns;
+        event.depth.event_time_ms = header.exchange_time_ms;
+        event.depth.first_update_id = header.first_id;
+        event.depth.final_update_id = header.final_id;
+        detail::decode_levels(levels, header.bid_count, event.depth.bids);
+        detail::decode_levels(levels + header.bid_count * sizeof(LevelRecord), header.ask_count,
+                              event.depth.asks);
+        break;
+    case EventType::trade:
+        event.trade.receipt_timestamp_ns = header.receipt_timestamp_ns;
+        event.trade.event_time_ms = header.exchange_time_ms;
+        event.trade.aggregate_trade_id = header.first_id;
+        event.trade.price = header.trade_price;
+        event.trade.quantity = header.trade_quantity;
+        event.trade.buyer_is_maker = (header.flags & TradeBuyerIsMaker) != 0;
+        break;
+    case EventType::boundary:
+        event.boundary_reason = static_cast<BoundaryReason>(header.flags);
+        break;
+    }
+    return offset + header.record_size;
+}
+
+// Byte offset of every event in an already validated recording.
+inline std::vector<std::uint64_t> event_offsets(std::span<const std::byte> recording) {
+    std::vector<std::uint64_t> offsets;
+    std::size_t offset = sizeof(FileHeader);
+    while (offset < recording.size()) {
+        offsets.push_back(offset);
+        EventHeader header{};
+        std::memcpy(&header, recording.data() + offset, sizeof(header));
+        offset += header.record_size;
+    }
+    return offsets;
+}
+
 class EventCursor {
 public:
     explicit EventCursor(std::span<const std::byte> recording) : bytes_(recording) {
@@ -65,48 +132,14 @@ public:
 
     [[nodiscard]] const FileHeader& header() const noexcept { return header_; }
     [[nodiscard]] std::uint64_t consumed() const noexcept { return consumed_; }
+    [[nodiscard]] std::size_t offset() const noexcept { return offset_; }
 
     // Decode the next event into `event`. Returns false at end of recording.
     bool next(Event& event) {
         if (offset_ >= bytes_.size()) {
             return false;
         }
-        EventHeader header{};
-        std::memcpy(&header, bytes_.data() + offset_, sizeof(header));
-        const auto* levels = bytes_.data() + offset_ + sizeof(EventHeader);
-
-        event.type = static_cast<EventType>(header.type);
-        event.receipt_timestamp_ns = header.receipt_timestamp_ns;
-        switch (event.type) {
-        case EventType::snapshot:
-            event.snapshot.receipt_timestamp_ns = header.receipt_timestamp_ns;
-            event.snapshot.last_update_id = header.final_id;
-            decode_levels(levels, header.bid_count, event.snapshot.bids);
-            decode_levels(levels + header.bid_count * sizeof(LevelRecord), header.ask_count,
-                          event.snapshot.asks);
-            break;
-        case EventType::depth:
-            event.depth.receipt_timestamp_ns = header.receipt_timestamp_ns;
-            event.depth.event_time_ms = header.exchange_time_ms;
-            event.depth.first_update_id = header.first_id;
-            event.depth.final_update_id = header.final_id;
-            decode_levels(levels, header.bid_count, event.depth.bids);
-            decode_levels(levels + header.bid_count * sizeof(LevelRecord), header.ask_count,
-                          event.depth.asks);
-            break;
-        case EventType::trade:
-            event.trade.receipt_timestamp_ns = header.receipt_timestamp_ns;
-            event.trade.event_time_ms = header.exchange_time_ms;
-            event.trade.aggregate_trade_id = header.first_id;
-            event.trade.price = header.trade_price;
-            event.trade.quantity = header.trade_quantity;
-            event.trade.buyer_is_maker = (header.flags & TradeBuyerIsMaker) != 0;
-            break;
-        case EventType::boundary:
-            event.boundary_reason = static_cast<BoundaryReason>(header.flags);
-            break;
-        }
-        offset_ += header.record_size;
+        offset_ = decode_event(bytes_, offset_, event);
         ++consumed_;
         return true;
     }
@@ -116,15 +149,6 @@ private:
     FileHeader header_{};
     std::size_t offset_{0};
     std::uint64_t consumed_{0};
-
-    static void decode_levels(const std::byte* source, std::uint32_t count, std::vector<Level>& output) {
-        output.resize(count);
-        for (std::uint32_t index = 0; index < count; ++index) {
-            LevelRecord record{};
-            std::memcpy(&record, source + index * sizeof(LevelRecord), sizeof(record));
-            output[index] = Level{record.price, record.quantity};
-        }
-    }
 };
 
 // Parse and validate a checkpoint companion file belonging to the given recording.

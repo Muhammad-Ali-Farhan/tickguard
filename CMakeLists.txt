@@ -38,8 +38,17 @@ target_link_libraries(tg_features PRIVATE tickguard_core)
 add_executable(tg_replay apps/tg_replay/main.cpp)
 target_link_libraries(tg_replay PRIVATE tickguard_core)
 
-add_executable(tg_tests tests/test_main.cpp tests/replay_tests.cpp tests/risk_tests.cpp tests/model_tests.cpp)
-target_link_libraries(tg_tests PRIVATE tickguard_core)
+find_package(Threads REQUIRED)
+
+add_executable(tg_feed apps/tg_feed/main.cpp)
+target_link_libraries(tg_feed PRIVATE tickguard_core)
+
+add_executable(tg_strategy apps/tg_strategy/main.cpp)
+target_link_libraries(tg_strategy PRIVATE tickguard_core)
+
+add_executable(tg_tests tests/test_main.cpp tests/replay_tests.cpp tests/risk_tests.cpp tests/model_tests.cpp
+                        tests/pipeline_tests.cpp)
+target_link_libraries(tg_tests PRIVATE tickguard_core Threads::Threads)
 # Golden model vectors; on a target without the source tree, set TG_DATA_DIR instead.
 target_compile_definitions(tg_tests PRIVATE TG_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
 
