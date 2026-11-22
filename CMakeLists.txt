@@ -32,11 +32,16 @@ add_executable(tg_hello apps/tg_hello/main.cpp)
 add_executable(tg_gen tools/tg_gen/main.cpp)
 target_link_libraries(tg_gen PRIVATE tickguard_core)
 
+add_executable(tg_features tools/tg_features/main.cpp)
+target_link_libraries(tg_features PRIVATE tickguard_core)
+
 add_executable(tg_replay apps/tg_replay/main.cpp)
 target_link_libraries(tg_replay PRIVATE tickguard_core)
 
-add_executable(tg_tests tests/test_main.cpp tests/replay_tests.cpp tests/risk_tests.cpp)
+add_executable(tg_tests tests/test_main.cpp tests/replay_tests.cpp tests/risk_tests.cpp tests/model_tests.cpp)
 target_link_libraries(tg_tests PRIVATE tickguard_core)
+# Golden model vectors; on a target without the source tree, set TG_DATA_DIR instead.
+target_compile_definitions(tg_tests PRIVATE TG_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
 
 # QNX-only programs: native message passing (name_attach, MsgSend, MsgSendPulse).
 if(CMAKE_SYSTEM_NAME STREQUAL "QNX")

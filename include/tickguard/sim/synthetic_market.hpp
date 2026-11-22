@@ -49,6 +49,7 @@ struct SyntheticConfig {
     std::size_t snapshot_levels{100};          // levels per side in the opening snapshot
     std::size_t min_levels{20};                // never delete below this many levels per side
     std::size_t max_levels{400};               // trim the far end of a side above this
+    std::uint64_t signal_strength_permille{300};  // imbalance -> direction tilt; 0 = pure noise, max 500
 };
 
 class SyntheticMarket {
@@ -61,7 +62,8 @@ public:
     explicit SyntheticMarket(const SyntheticConfig& config)
         : config_(config), rng_(config.seed), encoder_("BTCUSDT", StartTimeNs) {
         if (config_.events < 2 || config_.checkpoint_interval == 0 || config_.min_levels == 0 ||
-            config_.snapshot_levels < config_.min_levels || config_.max_levels <= config_.min_levels) {
+            config_.snapshot_levels < config_.min_levels || config_.max_levels <= config_.min_levels ||
+            config_.signal_strength_permille > 500) {
             throw std::invalid_argument("Invalid synthetic market configuration.");
         }
         book_.reserve(config_.max_levels + 8);
@@ -196,17 +198,52 @@ private:
         (bid_side ? depth_.bids : depth_.asks).push_back(level);
     }
 
+    // Order-book imbalance over the top three levels, in permille: +1000 = all bid size.
+    [[nodiscard]] std::int64_t top3_imbalance_permille() const noexcept {
+        std::uint64_t bid_size = 0;
+        std::uint64_t ask_size = 0;
+        const auto& bids = book_.all_bids();
+        const auto& asks = book_.all_asks();
+        for (std::size_t index = 0; index < 3 && index < bids.size(); ++index) {
+            bid_size += bids[index].quantity;
+        }
+        for (std::size_t index = 0; index < 3 && index < asks.size(); ++index) {
+            ask_size += asks[index].quantity;
+        }
+        const auto total = static_cast<std::int64_t>(bid_size + ask_size);
+        return total == 0 ? 0
+                          : (static_cast<std::int64_t>(bid_size) - static_cast<std::int64_t>(ask_size)) * 1000 / total;
+    }
+
+    // The injected signal: price-moving events lean toward the heavier side of the
+    // book. P(up) = 0.5 + strength * imbalance, so strength 0 gives pure noise.
+    [[nodiscard]] std::uint64_t up_probability_permille() const noexcept {
+        const auto strength = static_cast<std::int64_t>(config_.signal_strength_permille);
+        return static_cast<std::uint64_t>(500 + strength * top3_imbalance_permille() / 1000);
+    }
+
     void random_change() {
-        const bool bid_side = rng_.below(2) == 0;
+        const auto roll = rng_.below(100);
+        const std::int64_t spread_ticks = (book_.best_ask().price - book_.best_bid().price) / Tick;
+        const bool improve = (roll < 15 && spread_ticks > 1) || spread_ticks > 20;
+        const bool consume = !improve && roll < 30;
+
+        bool bid_side = false;
+        if (improve || consume) {
+            // Up = the bid improves or the best ask is consumed; down = the mirror image.
+            const bool up = rng_.below(1000) < up_probability_permille();
+            bid_side = improve ? up : !up;
+        } else {
+            bid_side = rng_.below(2) == 0;
+        }
+
         const auto& levels = bid_side ? book_.all_bids() : book_.all_asks();
         const std::int64_t best = levels.front().price;
-        const std::int64_t spread_ticks = (book_.best_ask().price - book_.best_bid().price) / Tick;
         const std::int64_t away = bid_side ? -Tick : Tick;  // direction away from the spread
-        const auto roll = rng_.below(100);
 
-        if ((roll < 15 && spread_ticks > 1) || spread_ticks > 20) {
+        if (improve) {
             change(bid_side, {best - away, random_quantity()});  // improve inside the spread
-        } else if (roll < 30 && levels.size() > config_.min_levels) {
+        } else if (consume && levels.size() > config_.min_levels) {
             change(bid_side, {best, 0});  // the best level is fully consumed or cancelled
         } else if (roll < 85 || levels.size() <= config_.min_levels) {
             const auto offset = static_cast<std::int64_t>(rng_.below(10));

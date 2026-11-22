@@ -25,7 +25,8 @@ std::uint64_t fnv1a64(const std::vector<std::byte>& bytes) noexcept {
 void usage() {
     std::fprintf(stderr,
                  "usage: tg_gen --output PATH.l2bin [--seed N] [--events N]\n"
-                 "              [--checkpoint-interval N] [--gap-interval N]\n");
+                 "              [--checkpoint-interval N] [--gap-interval N]\n"
+                 "              [--signal-strength PERMILLE (0-500, default 300; 0 = pure noise)]\n");
 }
 
 std::uint64_t parse_u64(const char* text) {
@@ -56,6 +57,8 @@ int main(int argc, char** argv) {
                 config.checkpoint_interval = parse_u64(argv[++index]);
             } else if (arg == "--gap-interval" && has_value) {
                 config.gap_interval = parse_u64(argv[++index]);
+            } else if (arg == "--signal-strength" && has_value) {
+                config.signal_strength_permille = parse_u64(argv[++index]);
             } else {
                 usage();
                 return 2;
@@ -74,6 +77,8 @@ int main(int argc, char** argv) {
         std::printf("wrote %s (%zu bytes, %llu events)\n", output.c_str(), recording.events().size(),
                     static_cast<unsigned long long>(recording.event_count()));
         std::printf("wrote %s.l2chk (%zu bytes)\n", output.c_str(), recording.checkpoints().size());
+        std::printf("signal_strength_permille=%llu\n",
+                    static_cast<unsigned long long>(config.signal_strength_permille));
         std::printf("seed=%llu recording_fnv1a64=%016llx checkpoints_fnv1a64=%016llx\n",
                     static_cast<unsigned long long>(config.seed),
                     static_cast<unsigned long long>(fnv1a64(recording.events())),

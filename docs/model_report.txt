@@ -1,0 +1,25 @@
+Tickguard direction model: out-of-sample evaluation
+model: 7 -> 16 (ReLU) -> 3; seed 0; epochs 15
+train: train.csv (239346 rows)
+test:  test.csv (238917 rows)
+class balance (test): down 0.411, flat 0.180, up 0.409
+
+accuracy on test (different seed, never seen in training):
+  majority class                   0.4091
+  imbalance rule (|imb3| > 0)      0.4473
+  MLP float                        0.4862
+  MLP fixed-point                  0.4860
+  fixed-point vs float agreement   0.9988
+
+confusion matrix, fixed-point MLP on test (rows = actual, cols = predicted; down/flat/up):
+  down     55915        0    42270
+  flat     20593        0    22392
+  up       37538        0    60209
+
+control: noise.csv (no injected signal, 239135 rows)
+  majority class                   0.4088
+  imbalance rule (|imb3| > 0)      0.4048
+  MLP float                        0.4659
+  MLP fixed-point                  0.4659
+
+quantization: layer-1 scale 2^15, hidden shift 6, layer-2 scale 2^15
