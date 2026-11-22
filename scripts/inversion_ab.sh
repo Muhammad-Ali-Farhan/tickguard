@@ -2,12 +2,14 @@
 # Runs ON THE QNX TARGET, from the directory that holds tg_gate and tg_inversion.
 # Priority-inversion A/B: the same experiment against a gate with priority
 # inheritance ON (default channel) and OFF (_NTO_CHF_FIXED_PRIORITY), REPEAT times each.
-# Environment: CPU (default 1), REPEAT (default 3), EXTRA (extra tg_inversion options).
+# Environment: CPU (default 1), REPEAT (default 3), EXTRA (extra tg_inversion options),
+#              SAMPLES (directory for per-order CSV files; none if unset).
 
 cd "$(dirname "$0")" || exit 1
 CPU=${CPU:-1}
 REPEAT=${REPEAT:-3}
 EXTRA=${EXTRA:-}
+SAMPLES=${SAMPLES:-}
 status=0
 
 slay -f -Q tg_gate >/dev/null 2>&1   # a gate left over from an earlier run would hold the name
@@ -20,8 +22,10 @@ run_once() {
     ./tg_gate --priority 10 --cpu "$CPU" --report-priority $flag >"gate_${mode}_${run}.log" 2>&1 &
     gate=$!
     sleep 1
+    samples=""
+    [ -n "$SAMPLES" ] && samples="--samples $SAMPLES/inversion_${mode}_${run}"
     # shellcheck disable=SC2086
-    ./tg_inversion --cpu "$CPU" $EXTRA >"inversion_${mode}_${run}.txt" 2>&1
+    ./tg_inversion --cpu "$CPU" $EXTRA $samples >"inversion_${mode}_${run}.txt" 2>&1
     rc=$?
     kill "$gate"
     wait "$gate"

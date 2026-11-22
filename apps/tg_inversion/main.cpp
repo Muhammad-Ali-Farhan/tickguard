@@ -57,6 +57,7 @@ struct Options {
     std::uint64_t load_busy_us{0};  // 0 = run continuously for the whole phase
     std::uint64_t load_idle_us{0};
     bool lock_memory{false};
+    std::string samples_prefix;  // writes PREFIX_noload.csv and PREFIX_load.csv
 };
 
 std::uint64_t parse_u64(const char* text) {
@@ -72,7 +73,8 @@ void usage() {
     std::fprintf(stderr,
                  "usage: tg_inversion [--cpu N] [--period-us N] [--baseline-ms N] [--load-ms N]\n"
                  "                    [--load-busy-us N --load-idle-us N] [--client-priority N]\n"
-                 "                    [--load-priority N] [--operator-priority N] [--lock-memory]\n");
+                 "                    [--load-priority N] [--operator-priority N] [--lock-memory]\n"
+                 "                    [--samples PREFIX (writes PREFIX_noload.csv, PREFIX_load.csv)]\n");
 }
 
 // Ticks <-> durations. Durations here are microseconds to seconds, so double is exact enough.
@@ -127,7 +129,16 @@ void send_pulse(int coid, int offset) {
     }
 }
 
+struct OrderRecord {
+    double scheduled_ns;   // scheduled send time, from the start of the phase
+    double send_late_ns;
+    double round_trip_ns;
+    int served_priority;
+    std::uint32_t verdict;
+};
+
 struct ClientResult {
+    std::vector<OrderRecord> records;
     std::vector<double> round_trip_ns;    // send -> reply
     std::vector<double> send_late_ns;     // scheduled send time -> actual send
     std::uint64_t accepted{0};
@@ -164,6 +175,8 @@ ClientResult run_client(int coid, tg::clock::Ticks start, tg::clock::Ticks end, 
         const auto reply_ticks = tg::clock::now();
         result.round_trip_ns.push_back(tg::clock::interval_ns(send_ticks, reply_ticks));
         result.send_late_ns.push_back(std::max(0.0, tg::clock::interval_ns(scheduled, send_ticks)));
+        result.records.push_back({tg::clock::interval_ns(start, scheduled), result.send_late_ns.back(),
+                                  result.round_trip_ns.back(), reply.served_priority, reply.verdict});
         if (static_cast<std::int64_t>(end - reply_ticks) > 0) {
             ++result.completed_in_window;
         }
@@ -230,6 +243,21 @@ void run_load(tg::clock::Ticks end, const Options& options, std::atomic<bool>& f
     spins.store(count);
 }
 
+void write_records(const std::string& path, const ClientResult& client) {
+    std::FILE* file = std::fopen(path.c_str(), "w");
+    if (file == nullptr) {
+        throw std::runtime_error("cannot write " + path + ": " + std::strerror(errno));
+    }
+    std::fprintf(file, "scheduled_ns,send_late_ns,round_trip_ns,served_priority,verdict\n");
+    for (const auto& record : client.records) {
+        std::fprintf(file, "%.0f,%.0f,%.0f,%d,%s\n", record.scheduled_ns, record.send_late_ns, record.round_trip_ns,
+                     record.served_priority, tg::risk::to_string(static_cast<Verdict>(record.verdict)));
+    }
+    if (std::fclose(file) != 0) {
+        throw std::runtime_error("error closing " + path);
+    }
+}
+
 void print_phase(const char* name, const ClientResult& client, const OperatorResult& op, double phase_ms) {
     std::printf("\n[%s] %.0f ms\n", name, phase_ms);
     std::printf("  %-26s %llu sent, %llu answered inside the phase\n", "orders",
@@ -280,6 +308,8 @@ int main(int argc, char** argv) {
                 options.load_priority = static_cast<int>(parse_u64(argv[++index]));
             } else if (arg == "--operator-priority" && has_value) {
                 options.operator_priority = static_cast<int>(parse_u64(argv[++index]));
+            } else if (arg == "--samples" && has_value) {
+                options.samples_prefix = argv[++index];
             } else if (arg == "--lock-memory") {
                 options.lock_memory = true;
             } else {
@@ -356,6 +386,10 @@ int main(int argc, char** argv) {
             return 1;
         }
 
+        if (!options.samples_prefix.empty()) {
+            write_records(options.samples_prefix + "_noload.csv", baseline);
+            write_records(options.samples_prefix + "_load.csv", loaded);
+        }
         const bool fixed = (loaded.gate_flags & tg::ipc::GateFlagFixedPriority) != 0;
         std::printf("\ngate channel: priority inheritance %s\n", fixed ? "OFF (_NTO_CHF_FIXED_PRIORITY)" : "ON");
         print_phase("no load", baseline, baseline_op, static_cast<double>(options.baseline_ms));

@@ -18,6 +18,7 @@
 #include "tickguard/ipc/gate_client.hpp"
 #include "tickguard/ipc/shared_memory.hpp"
 #include "tickguard/metrics/percentiles.hpp"
+#include "tickguard/metrics/sample_file.hpp"
 #include "tickguard/replay/l2_format.hpp"
 #include "tickguard/replay/l2_reader.hpp"
 #include "tickguard/rt/realtime.hpp"
@@ -36,7 +37,8 @@ std::uint64_t parse_u64(const char* text) {
 }
 
 template <typename Gate>
-int run(Gate& gate, tg::ipc::FeedSegment& segment, std::uint64_t budget_ns, const char* gate_name) {
+int run(Gate& gate, tg::ipc::FeedSegment& segment, std::uint64_t budget_ns, const char* gate_name,
+        const std::string& samples_prefix) {
     const std::span<const std::byte> recording = segment.recording();
     const auto event_count = segment.control.event_count;
     const double ticks_per_ns = static_cast<double>(tg::clock::ticks_per_second()) / 1e9;
@@ -120,6 +122,11 @@ int run(Gate& gate, tg::ipc::FeedSegment& segment, std::uint64_t budget_ns, cons
     if (!order_ns.empty()) {
         tg::metrics::print_summary("intended -> gate ack", tg::metrics::summarize(order_ns));
     }
+    if (!samples_prefix.empty()) {
+        tg::metrics::write_samples(samples_prefix + "_received.txt", delivery_ns);
+        tg::metrics::write_samples(samples_prefix + "_decision.txt", decision_ns);
+        tg::metrics::write_samples(samples_prefix + "_gate_ack.txt", order_ns);
+    }
     return processed == event_count ? 0 : 1;
 }
 
@@ -136,6 +143,8 @@ int main(int argc, char** argv) {
         std::uint64_t timeout_s = 60;
         int priority = 0;
         bool lock_memory = false;
+        int cpu = -1;
+        std::string samples_prefix;
         for (int index = 1; index < argc; ++index) {
             const std::string_view arg = argv[index];
             const bool has_value = index + 1 < argc;
@@ -147,12 +156,17 @@ int main(int argc, char** argv) {
                 priority = static_cast<int>(parse_u64(argv[++index]));
             } else if (arg == "--timeout-s" && has_value) {
                 timeout_s = parse_u64(argv[++index]);
+            } else if (arg == "--cpu" && has_value) {
+                cpu = static_cast<int>(parse_u64(argv[++index]));
+            } else if (arg == "--samples" && has_value) {
+                samples_prefix = argv[++index];
             } else if (arg == "--lock-memory") {
                 lock_memory = true;
             } else {
                 std::fprintf(stderr,
                              "usage: tg_strategy [--gate qnx|inline] [--budget-ns N (0 = no deadline)]\n"
-                             "                   [--priority N] [--lock-memory] [--timeout-s N]\n");
+                             "                   [--priority N] [--cpu N] [--lock-memory] [--timeout-s N]\n"
+                             "                   [--samples PREFIX (writes PREFIX_{received,decision,gate_ack}.txt)]\n");
                 return 2;
             }
         }
@@ -183,18 +197,21 @@ int main(int argc, char** argv) {
         if (lock_memory) {
             tg::rt::lock_memory();
         }
+        if (cpu >= 0) {
+            tg::rt::pin_to_cpu(static_cast<unsigned>(cpu));
+        }
         if (priority > 0) {
             tg::rt::set_fifo_priority(priority);
         }
 
         if (gate_kind == "inline") {
             tg::ipc::InlineGate gate;
-            return run(gate, *segment, budget_ns, "inline");
+            return run(gate, *segment, budget_ns, "inline", samples_prefix);
         }
 #if defined(__QNX__)
         if (gate_kind == "qnx") {
             tg::ipc::QnxGate gate;
-            return run(gate, *segment, budget_ns, "qnx (tg_gate via MsgSend)");
+            return run(gate, *segment, budget_ns, "qnx (tg_gate via MsgSend)", samples_prefix);
         }
 #endif
         throw std::invalid_argument("unknown --gate " + gate_kind);

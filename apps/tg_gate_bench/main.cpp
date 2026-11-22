@@ -22,6 +22,7 @@
 
 #include "tickguard/ipc/gate_protocol.hpp"
 #include "tickguard/metrics/percentiles.hpp"
+#include "tickguard/metrics/sample_file.hpp"
 #include "tickguard/risk/risk_engine.hpp"
 #include "tickguard/rt/realtime.hpp"
 #include "tickguard/time/clock.hpp"
@@ -77,6 +78,8 @@ int main(int argc, char** argv) {
         std::uint64_t orders = 100'000;
         std::uint64_t kill_trials = 1'000;
         int priority = 0;
+        int cpu = -1;
+        std::string samples_prefix;
         for (int index = 1; index < argc; ++index) {
             const std::string_view arg = argv[index];
             const bool has_value = index + 1 < argc;
@@ -86,13 +89,22 @@ int main(int argc, char** argv) {
                 kill_trials = parse_u64(argv[++index]);
             } else if (arg == "--priority" && has_value) {
                 priority = static_cast<int>(parse_u64(argv[++index]));
+            } else if (arg == "--cpu" && has_value) {
+                cpu = static_cast<int>(parse_u64(argv[++index]));
+            } else if (arg == "--samples" && has_value) {
+                samples_prefix = argv[++index];
             } else {
-                std::fprintf(stderr, "usage: tg_gate_bench [--orders N] [--kill-trials N] [--priority N]\n");
+                std::fprintf(stderr,
+                             "usage: tg_gate_bench [--orders N] [--kill-trials N] [--priority N] [--cpu N]\n"
+                             "                     [--samples PREFIX (writes PREFIX_{inprocess,msgsend,kill}.txt)]\n");
                 return 2;
             }
         }
         if (orders == 0) {
             throw std::invalid_argument("--orders must be positive");
+        }
+        if (cpu >= 0) {
+            tg::rt::pin_to_cpu(static_cast<unsigned>(cpu));
         }
         if (priority > 0) {
             tg::rt::set_fifo_priority(priority);
@@ -104,8 +116,8 @@ int main(int argc, char** argv) {
                          tg::ipc::GateName, std::strerror(errno));
             return 1;
         }
-        std::printf("clock: %llu ticks/s; priority=%d; orders=%llu; kill_trials=%llu\n",
-                    static_cast<unsigned long long>(tg::clock::ticks_per_second()), priority,
+        std::printf("clock: %llu ticks/s; priority=%d; cpu=%d; orders=%llu; kill_trials=%llu\n",
+                    static_cast<unsigned long long>(tg::clock::ticks_per_second()), priority, cpu,
                     static_cast<unsigned long long>(orders), static_cast<unsigned long long>(kill_trials));
 
         // 1. In-process baseline: same orders, same checks, no process boundary.
@@ -167,8 +179,8 @@ int main(int argc, char** argv) {
         const auto ipc = tg::metrics::summarize(ipc_ns);
         tg::metrics::print_summary("in-process check", local);
         tg::metrics::print_summary("MsgSend round trip", ipc);
-        std::printf("%-28s p50 x%.1f, p99 x%.1f (isolated / in-process)\n", "cost of isolation", ipc.p50 / local.p50,
-                    ipc.p99 / local.p99);
+        std::printf("%-28s p50 +%.0f ns, p99 +%.0f ns (MsgSend round trip minus in-process check)\n",
+                    "added by isolation", ipc.p50 - local.p50, ipc.p99 - local.p99);
         std::printf("%-28s %llu of %llu\n", "orders not accepted", static_cast<unsigned long long>(not_accepted),
                     static_cast<unsigned long long>(orders));
         if (kill_trials > 0) {
@@ -181,6 +193,11 @@ int main(int argc, char** argv) {
             std::printf("%-28s %llu of %llu\n", "accepted right after resume",
                         static_cast<unsigned long long>(accepted_after_resume),
                         static_cast<unsigned long long>(kill_trials));
+        }
+        if (!samples_prefix.empty()) {
+            tg::metrics::write_samples(samples_prefix + "_inprocess.txt", local_ns);
+            tg::metrics::write_samples(samples_prefix + "_msgsend.txt", ipc_ns);
+            tg::metrics::write_samples(samples_prefix + "_kill.txt", engage_ns);
         }
         const bool ok = not_accepted == 0 && rejected_after_kill == kill_trials && accepted_after_resume == kill_trials;
         std::printf("%s\n", ok ? "GATE CHECKS OK" : "GATE CHECKS FAILED");

@@ -43,6 +43,7 @@ int main(int argc, char** argv) {
         std::uint64_t rate = 20'000;
         std::uint64_t timeout_s = 60;
         int priority = 0;
+        int cpu = -1;
         for (int index = 1; index < argc; ++index) {
             const std::string_view arg = argv[index];
             const bool has_value = index + 1 < argc;
@@ -52,6 +53,8 @@ int main(int argc, char** argv) {
                 rate = parse_u64(argv[++index]);
             } else if (arg == "--priority" && has_value) {
                 priority = static_cast<int>(parse_u64(argv[++index]));
+            } else if (arg == "--cpu" && has_value) {
+                cpu = static_cast<int>(parse_u64(argv[++index]));
             } else if (arg == "--timeout-s" && has_value) {
                 timeout_s = parse_u64(argv[++index]);
             } else {
@@ -60,7 +63,7 @@ int main(int argc, char** argv) {
             }
         }
         if (recording_path.empty() || rate == 0) {
-            std::fprintf(stderr, "usage: tg_feed --recording REC.l2bin [--rate EVENTS_PER_S] [--priority N] [--timeout-s N]\n");
+            std::fprintf(stderr, "usage: tg_feed --recording REC.l2bin [--rate EVENTS_PER_S] [--priority N] [--cpu N] [--timeout-s N]\n");
             return 2;
         }
 
@@ -88,6 +91,9 @@ int main(int argc, char** argv) {
                 throw std::runtime_error("No consumer attached within the timeout.");
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        if (cpu >= 0) {
+            tg::rt::pin_to_cpu(static_cast<unsigned>(cpu));
         }
         if (priority > 0) {
             tg::rt::set_fifo_priority(priority);
