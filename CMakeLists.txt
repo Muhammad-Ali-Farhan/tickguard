@@ -29,8 +29,20 @@ target_link_libraries(tg_gen PRIVATE tickguard_core)
 add_executable(tg_replay apps/tg_replay/main.cpp)
 target_link_libraries(tg_replay PRIVATE tickguard_core)
 
-add_executable(tg_tests tests/tg_tests.cpp)
+add_executable(tg_tests tests/test_main.cpp tests/replay_tests.cpp tests/risk_tests.cpp)
 target_link_libraries(tg_tests PRIVATE tickguard_core)
+
+# QNX-only programs: native message passing (name_attach, MsgSend, MsgSendPulse).
+if(CMAKE_SYSTEM_NAME STREQUAL "QNX")
+  add_executable(tg_gate apps/tg_gate/main.cpp)
+  target_link_libraries(tg_gate PRIVATE tickguard_core)
+
+  add_executable(tg_gate_bench apps/tg_gate_bench/main.cpp)
+  target_link_libraries(tg_gate_bench PRIVATE tickguard_core)
+
+  add_executable(tg_kill tools/tg_kill/main.cpp)
+  target_link_libraries(tg_kill PRIVATE tickguard_core)
+endif()
 
 enable_testing()
 add_test(NAME tg_tests COMMAND tg_tests)

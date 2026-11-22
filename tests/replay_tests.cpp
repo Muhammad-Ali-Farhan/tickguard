@@ -1,15 +1,12 @@
-// Self-contained unit tests (no third-party framework, so the same binary runs on
-// Linux and on the QNX target). Exit code is non-zero if any test fails.
+// Replay, recording-format, order-book, and generator tests.
 
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <cstring>
-#include <exception>
-#include <stdexcept>
 #include <string>
 #include <vector>
 
+#include "test_framework.hpp"
 #include "tickguard/book/l2_order_book.hpp"
 #include "tickguard/book/l2_types.hpp"
 #include "tickguard/replay/l2_format.hpp"
@@ -20,43 +17,7 @@
 
 namespace {
 
-struct TestCase {
-    const char* name;
-    void (*function)();
-};
-
-std::vector<TestCase>& registry() {
-    static std::vector<TestCase> tests;
-    return tests;
-}
-
-struct Registrar {
-    Registrar(const char* name, void (*function)()) { registry().push_back({name, function}); }
-};
-
-#define TG_TEST(name)                               \
-    void name();                                    \
-    const Registrar name##_registrar{#name, &name}; \
-    void name()
-
-#define TG_CHECK(condition)                                                                   \
-    do {                                                                                      \
-        if (!(condition)) {                                                                   \
-            throw std::runtime_error(std::string(__FILE__) + ":" + std::to_string(__LINE__) + \
-                                     ": check failed: " #condition);                          \
-        }                                                                                     \
-    } while (false)
-
-template <typename Function>
-bool throws(Function&& function) {
-    try {
-        function();
-    } catch (const std::exception&) {
-        return true;
-    }
-    return false;
-}
-
+using tg::test::throws;
 namespace l2 = tg::l2;
 namespace binary = tg::l2::binary;
 namespace sim = tg::sim;
@@ -223,18 +184,3 @@ TG_TEST(unmarked_gap_is_an_error_and_stale_updates_are_skipped) {
 }
 
 }  // namespace
-
-int main() {
-    int failed = 0;
-    for (const auto& test : registry()) {
-        try {
-            test.function();
-            std::printf("PASS  %s\n", test.name);
-        } catch (const std::exception& error) {
-            ++failed;
-            std::printf("FAIL  %s\n      %s\n", test.name, error.what());
-        }
-    }
-    std::printf("%zu tests, %d failed\n", registry().size(), failed);
-    return failed == 0 ? 0 : 1;
-}
