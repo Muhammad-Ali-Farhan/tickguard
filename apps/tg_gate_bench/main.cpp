@@ -152,7 +152,7 @@ int main(int argc, char** argv) {
             const auto blocked_reply = send(coid, blocked);
             if (blocked_reply.verdict == static_cast<std::uint32_t>(Verdict::rejected_kill_switch)) {
                 ++rejected_after_kill;
-                engage_ns.push_back(tg::clock::to_ns(blocked_reply.kill_engaged_ticks - kill_sent));
+                engage_ns.push_back(tg::clock::interval_ns(kill_sent, blocked_reply.kill_engaged_ticks));  // two processes, possibly two CPUs
             }
             pulse(coid, tg::ipc::ResumePulseOffset);
             auto resumed = make_request(next_id++);

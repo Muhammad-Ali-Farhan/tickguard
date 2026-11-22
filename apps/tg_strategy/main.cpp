@@ -58,6 +58,7 @@ int run(Gate& gate, tg::ipc::FeedSegment& segment, std::uint64_t budget_ns, cons
     tg::ipc::FeedEntry batch[64];
     tg::risk::Order order;
     std::uint64_t processed = 0;
+    std::uint64_t earlier_than_intended = 0;  // cross-CPU clock skew made received < intended
 
     segment.control.consumer_ready.store(1, std::memory_order_release);
     while (true) {
@@ -77,15 +78,17 @@ int run(Gate& gate, tg::ipc::FeedSegment& segment, std::uint64_t budget_ns, cons
             const std::uint64_t deadline = budget_ticks == 0 ? 0 : entry.intended_ticks + budget_ticks;
             const bool send = strategy.on_event(event, entry.sequence, deadline, order);
             const auto decided = tg::clock::now();
-            delivery_ns.push_back(tg::clock::to_ns(received - entry.intended_ticks));
+            const double delivery = tg::clock::interval_ns(entry.intended_ticks, received);
+            delivery_ns.push_back(delivery);
+            earlier_than_intended += delivery < 0 ? 1 : 0;
             if (strategy.stats().decisions != decisions_before) {
-                decision_ns.push_back(tg::clock::to_ns(decided - entry.intended_ticks));
+                decision_ns.push_back(tg::clock::interval_ns(entry.intended_ticks, decided));
             }
             if (send) {
                 const auto verdict = gate.submit(order);
                 const auto acknowledged = tg::clock::now();
                 strategy.on_order_result(order, verdict);
-                order_ns.push_back(tg::clock::to_ns(acknowledged - entry.intended_ticks));
+                order_ns.push_back(tg::clock::interval_ns(entry.intended_ticks, acknowledged));
             }
             ++processed;
         }
@@ -106,6 +109,8 @@ int run(Gate& gate, tg::ipc::FeedSegment& segment, std::uint64_t budget_ns, cons
     std::printf("decision_hash=%016llx%s\n", static_cast<unsigned long long>(stats.decision_hash),
                 budget_ns == 0 ? " (reproducible: logic mode)" : " (timing-dependent: deadline on)");
     std::printf("NOTE: latencies are from each event's intended time; virtual-machine numbers are not representative.\n");
+    std::printf("cross-CPU clock skew: %llu of %llu events read as received before their intended time\n",
+                static_cast<unsigned long long>(earlier_than_intended), static_cast<unsigned long long>(processed));
     if (!delivery_ns.empty()) {
         tg::metrics::print_summary("intended -> received", tg::metrics::summarize(delivery_ns));
     }

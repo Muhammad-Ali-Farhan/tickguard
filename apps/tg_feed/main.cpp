@@ -111,7 +111,7 @@ int main(int argc, char** argv) {
                 ++full_spins;
                 entry.published_ticks = tg::clock::now();
             }
-            lateness_ns.push_back(tg::clock::to_ns(entry.published_ticks - intended));
+            lateness_ns.push_back(tg::clock::interval_ns(intended, entry.published_ticks));
         }
         segment->control.producer_done.store(1, std::memory_order_release);
 

@@ -8,6 +8,7 @@
 #include "tickguard/ipc/gate_protocol.hpp"
 #include "tickguard/metrics/percentiles.hpp"
 #include "tickguard/risk/risk_engine.hpp"
+#include "tickguard/time/clock.hpp"
 
 namespace {
 
@@ -109,6 +110,12 @@ TG_TEST(nearest_rank_percentiles) {
     const auto summary = tg::metrics::summarize(samples);
     TG_CHECK(summary.min == 1 && summary.max == 1000);
     TG_CHECK(summary.p50 == 500 && summary.p90 == 900 && summary.p99 == 990 && summary.p999 == 999);
+}
+
+TG_TEST(signed_intervals_do_not_wrap_around) {
+    const auto ticks_per_us = tg::clock::ticks_per_second() / 1'000'000;
+    TG_CHECK(tg::clock::interval_ns(1'000 * ticks_per_us, 1'003 * ticks_per_us) > 2'999.0);
+    TG_CHECK(tg::clock::interval_ns(1'003 * ticks_per_us, 1'000 * ticks_per_us) < -2'999.0);  // was ~1.8e19
 }
 
 }  // namespace
