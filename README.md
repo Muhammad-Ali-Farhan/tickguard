@@ -1,18 +1,44 @@
 # Tickguard
 
-**An ML tick-to-trade loop on QNX 8.0 that may be wrong, but is never late and never unsafe.**
+**Run-time assurance for machine learning on QNX 8.0: a model that may be wrong is never late and never unsafe. Demonstrated on a tick-to-trade loop.**
 
-Tickguard replays a Level-2 market-data stream at a fixed rate, keeps an order book,
-runs a small integer neural network under a hard deadline, and sends every order
-through a risk gate that lives in its own QNX process. If the model can't decide in
-time, a simple rule decides instead. If anything goes wrong, a kill-switch pulse stops
-all orders. The design follows the Simplex pattern: a fast, untrusted component
-(the model) is wrapped by a simple, trusted one (the deadline guard and the gate).
+Neural networks are moving into real-time control loops: perception in cars, planning
+in robots, decisions in medical devices. They are hard to verify and their run time is
+hard to bound. The established answer is run-time assurance, also called the Simplex
+architecture: an untrusted, high-performance component is wrapped by a simple,
+trusted one that checks every output and can always take over.
 
-The project measures what that costs and what QNX's scheduling guarantees buy. The
-headline experiment shows a textbook priority inversion. The same gate, differing
-by one channel flag, either keeps serving the strategy under CPU load or stops
-answering it altogether.
+That wrapper is only as good as the operating system underneath it. If the monitor
+can be starved of CPU, delayed behind other work, or crashed along with the model, the
+guarantee is gone. Tickguard builds the pattern on QNX 8.0 and measures exactly that:
+
+- **A deadline guard.** The model is checked against a per-event deadline before each layer.
+  If time runs out, a simple rule decides instead.
+- **A safety monitor in its own process.** Every output passes through a gate reached by
+  QNX message passing. An operator's kill switch is a QNX pulse that outranks everything else.
+- **Proof that the monitor can't be starved.** The headline experiment runs the same gate
+  twice, differing by one channel flag. With QNX's priority inheritance the gate keeps
+  serving under CPU load. Without it, a medium-priority job blocks the gate completely:
+  a textbook priority inversion.
+
+### Why a trading loop
+
+The demo domain is a market-data replay, because it has everything the pattern needs
+and can be checked exactly:
+
+- hard per-event deadlines
+- a natural safety monitor (risk limits and a kill switch)
+- input that replays deterministically, so every run can be verified bit for bit
+
+The mapping to other real-time systems is direct:
+
+| In Tickguard | In a robot or vehicle |
+|---|---|
+| market-data feed | sensor stream |
+| int16 neural network under a deadline | perception or planning network |
+| fallback rule (microprice sign) | baseline controller |
+| risk gate in its own process | safety monitor, envelope check |
+| kill-switch pulse | emergency stop |
 
 ## Architecture
 
@@ -194,6 +220,14 @@ and the replayer follows its rules for gaps, snapshots and stale updates. The po
 files say so in their headers.
 
 No QNX software is included in this repository. QNX is a trademark of BlackBerry Limited.
+
+## References
+
+- L. Sha, "Using simplicity to control complexity," *IEEE Software*, vol. 18, no. 4, pp. 20–28, 2001.
+  The Simplex architecture.
+- K. L. Hobbs, M. L. Mote, M. C. L. Abate, S. D. Coogan and E. M. Feron, "Run Time Assurance for
+  Safety-Critical Systems: An Introduction to Safety Filtering Approaches for Complex Control
+  Systems," *IEEE Control Systems Magazine*, vol. 43, no. 2, pp. 28–65, 2023.
 
 ## License
 
