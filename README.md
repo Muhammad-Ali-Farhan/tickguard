@@ -1,6 +1,6 @@
 # Tickguard
 
-**Run-time assurance for machine learning on QNX 8.0: a model that may be wrong is never late and never unsafe. Demonstrated on a tick-to-trade loop.**
+**Run-time assurance for machine learning on QNX 8.0: a model that may be wrong, stall or crash can never make the loop unsafe, and a kernel timeout cuts it off within a clock tick or two. Demonstrated on a tick-to-trade loop.**
 
 Neural networks are moving into real-time control loops: perception in cars, planning
 in robots, decisions in medical devices. They are hard to verify and their run time is
@@ -99,7 +99,7 @@ flowchart LR
 
 Everything on the decision path is integer or fixed-point: prices, features, the
 model and the random generator. The same input therefore gives bit-identical
-output on Linux and QNX, and with libstdc++ or libc++:
+output on Linux and QNX, with libstdc++ or libc++, and on Linux aarch64 as well as x86_64:
 
 | Check (seed-42 market, 100,000 events) | Linux | QNX 8.0 x86_64 |
 |---|---|---|

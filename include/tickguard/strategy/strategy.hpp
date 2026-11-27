@@ -1,8 +1,8 @@
 // The strategy: rebuilds the book, computes features, and asks the fixed-point
 // model for a direction under a deadline. The deadline is checked before each
 // layer; if the budget is already spent, a cheap deterministic rule (microprice
-// offset) decides instead, so a decision is never late because of the model.
-// "Let the model be wrong, never late": correctness and safety stay in the
+// offset) decides instead, so the in-process model never runs past the deadline.
+// "Let the model be wrong, but not in charge": correctness and safety stay in the
 // separate risk gate, not here.
 //
 // The model can also live in another process (set_remote): then every way the
