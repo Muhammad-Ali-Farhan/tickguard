@@ -622,6 +622,10 @@ def faults_section(raw: Path) -> tuple[str, dict]:
     caption = f"Faults injected per setup: {common}" + (f" (except {'; '.join(others)})" if others else "") + "."
     caption += (" Fell back: slow or stalled counts timeouts, decisions made while the model was benched, and"
                 " events that were already late when the model would have been asked.")
+    pause = find(r"intended -> received\s.*max=(\d+)", read(raw / "strategy_t2t_pinned.txt"))
+    if pause:
+        caption += (" Worst overruns include pauses of the virtual machine itself: in the pinned run of section 3,"
+                    f" with no model process, an event still reached the strategy {fmt_ns(float(pause))} late.")
     return (f'<div class="table-wrap">{table}</div><p class="caption">{caption}</p>' + "".join(bars)), headline
 
 
