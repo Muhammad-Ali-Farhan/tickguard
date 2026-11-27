@@ -19,6 +19,7 @@ run_once() {
     mode=$1
     flag=$2
     run=$3
+    # shellcheck disable=SC2086
     ./tg_gate --priority 10 --cpu "$CPU" --report-priority $flag >"gate_${mode}_${run}.log" 2>&1 &
     gate=$!
     sleep 1

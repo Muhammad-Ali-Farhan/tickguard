@@ -31,8 +31,11 @@ run_setup() {
     rm -f "$STOP"
     ./tg_gate --priority 10 --cpu 1 >"$OUT/gate_faults_$name.txt" 2>&1 &
     gate=$!
-    # Supervisor: restart the model whenever it exits, until told to stop.
+    # Supervisor: restart the model whenever it exits, until told to stop. Exit status 1 is
+    # a start-up failure (bad option, name still registered): wait a second before retrying.
+    # Any other status (an injected crash exits with 3) restarts it at once.
     # The supervisor is not pinned: with CPUs 0 and 1 busy it runs on the idle housekeeping CPU.
+    # shellcheck disable=SC2086
     ( while [ ! -f "$STOP" ]; do ./tg_model --priority 20 --cpu 1 --spill $model_flags >>"$OUT/model_faults_$name.txt" 2>&1 || [ $? -ne 1 ] || sleep 1; done ) &
     supervisor=$!
     sleep 1

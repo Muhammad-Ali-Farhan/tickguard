@@ -12,8 +12,12 @@ That wrapper is only as good as the operating system underneath it. If the monit
 can be starved of CPU, delayed behind other work, or crashed along with the model, the
 guarantee is gone. Tickguard builds the pattern on QNX 8.0 and measures exactly that:
 
-- **A deadline guard.** The model is checked against a per-event deadline before each layer.
-  If time runs out, a simple rule decides instead.
+- **A deadline guard.** Every event has a deadline. In the strategy, the model is checked
+  against it before each layer; in its own process, every request to it carries a kernel
+  timeout. If time runs out, a simple rule decides instead.
+- **A model that is allowed to fail.** The model can run in its own process, and one
+  experiment makes it crash, stall, run slow and answer nonsense while trading goes on.
+  A model that misses a deadline is benched until it answers in time again.
 - **A safety monitor in its own process.** Every output passes through a gate reached by
   QNX message passing. An operator's kill switch is a QNX pulse that outranks everything else.
 - **Proof that the monitor can't be starved.** The headline experiment runs the same gate
@@ -53,6 +57,8 @@ flowchart LR
     S -->|"MsgSend: order"| G["tg_gate<br/>risk checks, own process"]
     G -->|"MsgReply: verdict"| S
     K["operator / tg_kill"] -->|"pulse: kill / resume"| G
+    S -.->|"MsgSend + TimerTimeout<br/>(model in its own process)"| D["tg_model<br/>untrusted, restarted on exit"]
+    I["tg_inject"] -.->|"pulses: crash, stall,<br/>slow, nonsense"| D
 ```
 
 | Component | What it does |
@@ -79,8 +85,13 @@ flowchart LR
   actually ran at (`sched_curpriority`) in every reply.
 - **`ClockCycles()`** with `SYSPAGE_ENTRY(qtime)->cycles_per_sec` for timestamps that are
   comparable across processes.
+- **Kernel timeouts** (`TimerTimeout` with `_NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY`) on every
+  call to the model process. The model's channel uses `_NTO_CHF_FIXED_PRIORITY`, because the
+  untrusted model must not inherit the strategy's priority, and leaves `_NTO_CHF_UNBLOCK` off:
+  with it on, a stalled model holds the caller past its timeout (one experiment shows this).
 - **`ThreadCtl(_NTO_TCTL_RUNMASK)`** for CPU pinning, `SCHED_FIFO` priorities, and
-  `mlockall`.
+  `mlockall`. A model process widens its runmask before it exits, so its teardown is not
+  starved on the busy trading CPU.
 - **POSIX shared memory** (`shm_open` + `mmap`) with a lock-free single-producer ring
   between feed and strategy.
 
@@ -95,12 +106,12 @@ output on Linux and QNX, and with libstdc++ or libc++:
 | Recording hash (FNV-1a) | `bc6d17a09d891ba2` | `bc6d17a09d891ba2` |
 | Replay: book matches all 100 checkpoints, final state hash | `b30c7999c5825965` | `b30c7999c5825965` |
 | Feature table checksum (79,741 rows) | `1998377811 2209161` | `1998377811 2209161` |
-| Strategy decisions with no deadline: inline gate, and gate over `MsgSend` | `ebdc74fef80822f5` | `ebdc74fef80822f5` (both) |
+| Strategy decisions with no deadline: inline gate; gate over `MsgSend`; gate and model each in their own process | `ebdc74fef80822f5` | `ebdc74fef80822f5` (all three) |
 
 Other checks:
 - The C++ model matches the Python integer reference bit for bit on 1,000 golden
   vectors.
-- The unit tests (34 on QNX) include two that check priority inheritance directly,
+- The unit tests (39 on QNX) include two that check priority inheritance directly,
   with no timing involved. A receiver on a default channel runs at the sender's
   priority (30). On a `_NTO_CHF_FIXED_PRIORITY` channel it keeps its own (10).
 
@@ -220,11 +231,12 @@ inversion A/B, use `scripts/qemu_inversion.sh`.
 ## Repository layout
 
 ```
-apps/        tg_feed, tg_strategy, tg_gate, tg_gate_bench, tg_inversion, tg_replay, tg_hello
-tools/       tg_gen, tg_features, tg_kill, train/ (model training), report/ (HTML report)
+apps/        tg_feed, tg_strategy, tg_gate, tg_model, tg_gate_bench, tg_inversion, tg_replay, tg_hello
+tools/       tg_gen, tg_features, tg_kill, tg_inject, train/ (model training), report/ (HTML report)
 include/     header-only core: book, replay format, sim, model, strategy, risk, ipc, rt, time, metrics
 tests/       self-contained test runner (no third-party dependencies; same binary on Linux and QNX)
-scripts/     report.sh, target_suite.sh, inversion_ab.sh, qemu_inversion.sh
+scripts/     report.sh, target_suite.sh, inversion_ab.sh, faults.sh, qemu_inversion.sh,
+             diag_*.sh (the measurements behind the timer and CPU choices for the model process)
 docs/        priority_inversion.md, model_report.txt
 ```
 

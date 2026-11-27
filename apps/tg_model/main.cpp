@@ -57,11 +57,14 @@ std::atomic<bool> stop_requested{false};
 void on_signal(int) { stop_requested.store(true); }
 
 // Runmask to move to before dying (0: stay pinned). Read by the fatal-signal handler.
-std::uint32_t exit_mask = 0;
+std::atomic<std::uint32_t> exit_mask{0};
 
-void leave_home_cpu() {
-    if (exit_mask != 0) {
-        tg::rt::set_runmask(exit_mask);
+// Called on the way out, also from a signal handler: a bare kernel call, nothing that
+// allocates or throws. If it fails the process still exits, only more slowly.
+void leave_home_cpu() noexcept {
+    const std::uint32_t mask = exit_mask.load();
+    if (mask != 0) {
+        ThreadCtl(_NTO_TCTL_RUNMASK, reinterpret_cast<void*>(static_cast<std::uintptr_t>(mask)));
     }
 }
 
@@ -161,7 +164,7 @@ int main(int argc, char** argv) {
         // (loading, attaching the name) happens wherever the supervisor runs, normally a
         // housekeeping CPU, so a restart never needs the trading CPU's time.
         if (spill && cpu >= 0) {
-            exit_mask = tg::rt::current_runmask();  // every CPU the process may use
+            exit_mask.store(tg::rt::current_runmask());  // every CPU the process may use
         }
         if (cpu >= 0) {
             tg::rt::pin_to_cpu(static_cast<unsigned>(cpu));
@@ -173,7 +176,7 @@ int main(int argc, char** argv) {
         timespec up{};
         clock_gettime(CLOCK_MONOTONIC, &up);
         std::printf("tg_model: [t=%lld.%03ld s] listening as /dev/name/local/%s (pid=%d, priority=%d%s, cpu=%d%s%s)\n",
-                    static_cast<long long>(up.tv_sec), up.tv_nsec / 1'000'000, tg::ipc::ModelName, getpid(), priority, inherit ? " inherited" : " fixed", cpu, exit_mask != 0 ? ", exits off-core" : "",
+                    static_cast<long long>(up.tv_sec), up.tv_nsec / 1'000'000, tg::ipc::ModelName, getpid(), priority, inherit ? " inherited" : " fixed", cpu, exit_mask.load() != 0 ? ", exits off-core" : "",
                     unblock_flag ? ", _NTO_CHF_UNBLOCK set" : "");
         std::fflush(stdout);
 
@@ -260,8 +263,9 @@ int main(int argc, char** argv) {
                 }
                 --garbage_left;
             }
-            MsgReply(rcvid, EOK, &reply, sizeof(reply));  // fails harmlessly if the client gave up
-            ++answered;
+            if (MsgReply(rcvid, EOK, &reply, sizeof(reply)) != -1) {  // fails if the client gave up
+                ++answered;
+            }
         }
         leave_home_cpu();  // the stop is a process exit too
         name_detach(attach, 0);

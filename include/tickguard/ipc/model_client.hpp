@@ -1,7 +1,10 @@
 // The strategy's side of the model process (QNX only).
 //
 // Every request carries a kernel timeout (TimerTimeout) that ends at the event's
-// deadline, minus a small guard left for the fallback. Whatever the model does -
+// deadline, minus a small guard left for the fallback. With the default timer
+// tolerance the kernel rounds it up to the next clock tick (1 ms); timer_tolerance_ns
+// asks for a tighter one, which measured about 20 us per call in the virtual machine,
+// the whole budget (see scripts/diag_tolerance.sh). Whatever the model does -
 // stall, run slow, crash - MsgSend() returns by then: with ETIMEDOUT, or with an
 // error when the process is gone. Reconnecting after a crash (name_open) never
 // happens on an event's budget: the strategy calls maintain() while it is idle.

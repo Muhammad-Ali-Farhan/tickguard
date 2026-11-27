@@ -799,8 +799,9 @@ def build(results: Path) -> Path:
 <body><main>
 <header>
 <h1>Tickguard evidence report</h1>
-<p class="lede">An ML tick-to-trade loop on QNX 8.0 with the risk gate in its own process. The model may be wrong;
-it is never allowed to be late, and nothing reaches the market without passing the gate.</p>
+<p class="lede">An ML tick-to-trade loop on QNX 8.0 with the risk gate, and optionally the model, each in its own
+process. The model may be wrong, slow or dead; it is never allowed to make a decision late, and nothing reaches the
+market without passing the gate.</p>
 <dl class="meta">{meta_html}</dl>
 <p class="notice"><strong>Read the timings as behaviour, not performance.</strong> Every timing here was measured in a
 QEMU/KVM virtual machine on a laptop. Absolute numbers are not representative of real hardware. The correctness
