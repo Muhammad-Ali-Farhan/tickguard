@@ -175,4 +175,119 @@ TG_TEST(deadline_guard_falls_back_at_the_right_stage) {
     TG_CHECK(between.fallback_before_layer2 == between.decisions && between.model_complete == 0);
 }
 
+// Remote-model paths. A "remote" that computes the same network in-process must
+// reproduce the built-in decisions exactly; every failure must end in the fallback.
+struct FakeRemote {
+    tg::strategy::RemoteStatus status{tg::strategy::RemoteStatus::ok};
+    std::uint32_t label_override{0};  // non-zero: answer with this label instead
+    std::int32_t lots{1};
+    std::uint64_t calls{0};
+};
+
+tg::strategy::RemoteStatus fake_remote(void* context, const tg::model::FeatureVector& features, std::uint64_t,
+                                       tg::strategy::RemoteAnswer& answer) {
+    auto& fake = *static_cast<FakeRemote*>(context);
+    ++fake.calls;
+    tg::model::Mlp::Hidden hidden{};
+    tg::model::Logits logits{};
+    tg::model::Mlp::layer1(features, hidden);
+    tg::model::Mlp::layer2(hidden, logits);
+    answer.label = fake.label_override != 0 ? fake.label_override : static_cast<std::uint32_t>(logits.argmax());
+    answer.lots = fake.lots;
+    return fake.status;
+}
+
+struct RemoteRun {
+    tg::strategy::Stats stats;
+    std::uint64_t rejected_quantity{0};
+};
+
+RemoteRun run_remote(const std::vector<std::byte>& recording, FakeRemote& fake,
+                     const tg::strategy::Config& config = {},
+                     tg::strategy::NowFunction now = &tg::clock::now) {
+    tg::strategy::Strategy strategy(config, now);
+    strategy.set_remote(&fake_remote, &fake);
+    tg::ipc::InlineGate gate;
+    binary::EventCursor cursor(recording);
+    binary::Event event;
+    tg::risk::Order order;
+    RemoteRun run;
+    while (cursor.next(event)) {
+        if (strategy.on_event(event, cursor.consumed() - 1, 0, order)) {
+            const auto verdict = gate.submit(order);
+            run.rejected_quantity += verdict == tg::risk::Verdict::rejected_order_quantity ? 1 : 0;
+            strategy.on_order_result(order, verdict);
+        }
+    }
+    run.stats = strategy.stats();
+    return run;
+}
+
+TG_TEST(remote_model_reproduces_the_builtin_decisions) {
+    const auto recording = small_recording();
+    FakeRemote fake;
+    const auto remote = run_remote(recording, fake);
+    const auto builtin = run_logic_mode(recording);
+    TG_CHECK(fake.calls == remote.stats.decisions);
+    TG_CHECK(remote.stats.decision_hash == builtin.stats.decision_hash);
+}
+
+TG_TEST(remote_model_failures_fall_back) {
+    const auto recording = small_recording();
+    using tg::strategy::RemoteStatus;
+    for (const auto status : {RemoteStatus::timeout, RemoteStatus::down, RemoteStatus::late}) {
+        FakeRemote fake;
+        fake.status = status;
+        const auto run = run_remote(recording, fake);
+        TG_CHECK(run.stats.model_complete == 0);
+        TG_CHECK(run.stats.remote_timeout + run.stats.remote_down + run.stats.fallback_before_layer1 ==
+                 run.stats.decisions);
+    }
+    FakeRemote nonsense;
+    nonsense.label_override = 7;
+    const auto invalid = run_remote(recording, nonsense);
+    TG_CHECK(invalid.stats.remote_invalid == invalid.stats.decisions && invalid.stats.model_complete == 0);
+}
+
+// A fake clock for the probation tests: every reading advances it by `fake_step` ticks.
+std::uint64_t fake_ticks = 0;
+std::uint64_t fake_step = 0;
+std::uint64_t fake_now() noexcept { return fake_ticks += fake_step; }
+
+TG_TEST(a_model_that_misses_a_deadline_is_benched) {
+    tg::strategy::Config config;
+    config.probation_ns = 1'000'000;
+    fake_ticks = 0;
+    fake_step = 1;  // the clock barely moves: the probation never ends
+    FakeRemote stalled;
+    stalled.status = tg::strategy::RemoteStatus::timeout;
+    const auto run = run_remote(small_recording(), stalled, config, &fake_now);
+    TG_CHECK(run.stats.decisions > 1);
+    TG_CHECK(stalled.calls == 1 && run.stats.remote_timeout == 1 && run.stats.benchings == 1);
+    TG_CHECK(run.stats.remote_benched == run.stats.decisions - 1 && run.stats.model_complete == 0);
+}
+
+TG_TEST(a_benched_model_is_asked_again_after_its_probation) {
+    tg::strategy::Config config;
+    config.probation_ns = 1'000'000;
+    config.probation_max_ns = 1'000'000;
+    fake_ticks = 0;
+    fake_step = tg::clock::ticks_per_second();  // one second per reading: every probation ends at once
+    FakeRemote stalled;
+    stalled.status = tg::strategy::RemoteStatus::timeout;
+    const auto run = run_remote(small_recording(), stalled, config, &fake_now);
+    TG_CHECK(stalled.calls == run.stats.decisions && run.stats.remote_benched == 0);
+    FakeRemote healthy;  // no misses: probation never starts, decisions match the built-in model
+    const auto good = run_remote(small_recording(), healthy, config, &fake_now);
+    TG_CHECK(good.stats.benchings == 0 && good.stats.decision_hash == run_logic_mode(small_recording()).stats.decision_hash);
+}
+
+TG_TEST(gate_blocks_oversized_model_output) {
+    FakeRemote greedy;
+    greedy.lots = 100'000;  // 1,000 BTC per order against a 10 BTC limit
+    const auto run = run_remote(small_recording(), greedy);
+    TG_CHECK(run.stats.orders > 0);
+    TG_CHECK(run.stats.accepted == 0 && run.rejected_quantity == run.stats.orders);
+}
+
 }  // namespace

@@ -69,6 +69,53 @@ inline void pin_to_cpu(unsigned cpu) {
 #endif
 }
 
+// The calling thread's current CPU mask (bit i = CPU i).
+inline std::uint32_t current_runmask() {
+#if defined(__QNX__)
+    unsigned mask = 0;  // 0 = read without changing
+    if (ThreadCtl(_NTO_TCTL_RUNMASK_GET_AND_SET, &mask) == -1) {
+        throw std::runtime_error(std::string("ThreadCtl(_NTO_TCTL_RUNMASK_GET_AND_SET) failed: ") + std::strerror(errno));
+    }
+    return mask;
+#else
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    if (pthread_getaffinity_np(pthread_self(), sizeof(set), &set) != 0) {
+        throw std::runtime_error("pthread_getaffinity_np failed");
+    }
+    std::uint32_t mask = 0;
+    for (unsigned cpu = 0; cpu < 32; ++cpu) {
+        mask |= CPU_ISSET(cpu, &set) ? (1U << cpu) : 0U;
+    }
+    return mask;
+#endif
+}
+
+// Allow the calling thread on a set of CPUs (bit i = CPU i). On QNX 8.0 a mask with
+// more than one CPU must match a cluster defined by the system, such as all CPUs.
+inline void set_runmask(std::uint32_t mask) {
+    if (mask == 0) {
+        throw std::invalid_argument("empty CPU mask");
+    }
+#if defined(__QNX__)
+    if (ThreadCtl(_NTO_TCTL_RUNMASK, reinterpret_cast<void*>(static_cast<std::uintptr_t>(mask))) == -1) {
+        throw std::runtime_error(std::string("ThreadCtl(_NTO_TCTL_RUNMASK) failed: ") + std::strerror(errno));
+    }
+#else
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    for (unsigned cpu = 0; cpu < 32; ++cpu) {
+        if ((mask >> cpu) & 1U) {
+            CPU_SET(cpu, &set);
+        }
+    }
+    const int error = pthread_setaffinity_np(pthread_self(), sizeof(set), &set);
+    if (error != 0) {
+        throw std::runtime_error(std::string("pthread_setaffinity_np failed: ") + std::strerror(error));
+    }
+#endif
+}
+
 // Lock current and future pages in RAM so page faults cannot add latency.
 inline void lock_memory() {
     if (mlockall(MCL_CURRENT | MCL_FUTURE) != 0) {

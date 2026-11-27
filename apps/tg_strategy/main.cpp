@@ -4,7 +4,9 @@
 //   order -> risk gate (separate QNX process, or inline) -> position.
 // Every latency is measured from the event's intended time.
 
+#include <algorithm>
 #include <chrono>
+#include <cstring>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -17,6 +19,7 @@
 #include "tickguard/ipc/feed_segment.hpp"
 #include "tickguard/ipc/gate_client.hpp"
 #include "tickguard/ipc/shared_memory.hpp"
+#include "tickguard/ipc/model_client.hpp"
 #include "tickguard/metrics/percentiles.hpp"
 #include "tickguard/metrics/sample_file.hpp"
 #include "tickguard/replay/l2_format.hpp"
@@ -36,15 +39,31 @@ std::uint64_t parse_u64(const char* text) {
     return value;
 }
 
+struct ModelHook {
+    tg::strategy::RemoteModel call{nullptr};  // nullptr: built-in model
+    void* context{nullptr};
+    void (*idle)(void*){nullptr};             // called while no events are waiting
+    std::uint64_t (*reconnects)(void*){nullptr};
+    const char* name{"built-in"};
+};
+
 template <typename Gate>
 int run(Gate& gate, tg::ipc::FeedSegment& segment, std::uint64_t budget_ns, const char* gate_name,
-        const std::string& samples_prefix) {
+        const std::string& samples_prefix, const ModelHook& hook, const tg::strategy::Config& config) {
     const std::span<const std::byte> recording = segment.recording();
     const auto event_count = segment.control.event_count;
     const double ticks_per_ns = static_cast<double>(tg::clock::ticks_per_second()) / 1e9;
     const auto budget_ticks = static_cast<std::uint64_t>(static_cast<double>(budget_ns) * ticks_per_ns);
 
-    tg::strategy::Strategy strategy;
+    tg::strategy::Strategy strategy(config);
+    if (hook.call != nullptr) {
+        strategy.set_remote(hook.call, hook.context);
+    }
+    std::uint64_t late_decisions = 0;  // event arrived in time, decision came after the deadline
+    std::uint64_t late_arrivals = 0;   // event already past its deadline when it arrived
+    double worst_overrun_ns = 0;
+    auto worst_overrun_source = tg::strategy::DecisionSource::model;
+    std::uint64_t verdicts[tg::risk::VerdictCount] = {};
     tg::l2::binary::Event event;
     event.snapshot.bids.reserve(4096);
     event.snapshot.asks.reserve(4096);
@@ -66,6 +85,9 @@ int run(Gate& gate, tg::ipc::FeedSegment& segment, std::uint64_t budget_ns, cons
     while (true) {
         const std::size_t count = segment.ring.consume_batch(batch, 64);
         if (count == 0) {
+            if (hook.idle != nullptr) {
+                hook.idle(hook.context);
+            }
             if (segment.control.producer_done.load(std::memory_order_acquire) != 0 &&
                 segment.ring.size_approx() == 0) {
                 break;
@@ -85,11 +107,22 @@ int run(Gate& gate, tg::ipc::FeedSegment& segment, std::uint64_t budget_ns, cons
             earlier_than_intended += delivery < 0 ? 1 : 0;
             if (strategy.stats().decisions != decisions_before) {
                 decision_ns.push_back(tg::clock::interval_ns(entry.intended_ticks, decided));
+                if (deadline != 0 && static_cast<std::int64_t>(received - deadline) > 0) {
+                    ++late_arrivals;
+                } else if (deadline != 0 && static_cast<std::int64_t>(decided - deadline) > 0) {
+                    ++late_decisions;
+                    const double overrun = tg::clock::interval_ns(deadline, decided);
+                    if (overrun > worst_overrun_ns) {
+                        worst_overrun_ns = overrun;
+                        worst_overrun_source = strategy.last_source();
+                    }
+                }
             }
             if (send) {
                 const auto verdict = gate.submit(order);
                 const auto acknowledged = tg::clock::now();
                 strategy.on_order_result(order, verdict);
+                ++verdicts[static_cast<std::size_t>(verdict)];
                 order_ns.push_back(tg::clock::interval_ns(entry.intended_ticks, acknowledged));
             }
             ++processed;
@@ -98,7 +131,7 @@ int run(Gate& gate, tg::ipc::FeedSegment& segment, std::uint64_t budget_ns, cons
     segment.control.consumer_done.store(1, std::memory_order_release);
 
     const auto& stats = strategy.stats();
-    std::printf("tg_strategy: gate=%s budget=%s\n", gate_name,
+    std::printf("tg_strategy: gate=%s model=%s budget=%s\n", gate_name, hook.name,
                 budget_ns == 0 ? "none (logic mode)" : (std::to_string(budget_ns) + " ns").c_str());
     std::printf("events=%llu depth=%llu decisions=%llu model=%llu fallback_before_l1=%llu fallback_before_l2=%llu\n",
                 static_cast<unsigned long long>(processed), static_cast<unsigned long long>(stats.depth_events),
@@ -108,6 +141,30 @@ int run(Gate& gate, tg::ipc::FeedSegment& segment, std::uint64_t budget_ns, cons
     std::printf("orders=%llu accepted=%llu rejected=%llu final_position=%lld\n",
                 static_cast<unsigned long long>(stats.orders), static_cast<unsigned long long>(stats.accepted),
                 static_cast<unsigned long long>(stats.rejected), static_cast<long long>(strategy.position()));
+    if (hook.call != nullptr) {
+        std::printf("remote model: answered=%llu timeout=%llu benched=%llu down=%llu invalid=%llu reconnects=%llu "
+                    "probations=%llu\n",
+                    static_cast<unsigned long long>(stats.model_complete),
+                    static_cast<unsigned long long>(stats.remote_timeout),
+                    static_cast<unsigned long long>(stats.remote_benched),
+                    static_cast<unsigned long long>(stats.remote_down),
+                    static_cast<unsigned long long>(stats.remote_invalid),
+                    static_cast<unsigned long long>(hook.reconnects != nullptr ? hook.reconnects(hook.context) : 0),
+                    static_cast<unsigned long long>(stats.benchings));
+    }
+    std::printf("gate verdicts:");
+    for (std::size_t index = 0; index < tg::risk::VerdictCount; ++index) {
+        std::printf(" %s=%llu", tg::risk::to_string(static_cast<tg::risk::Verdict>(index)),
+                    static_cast<unsigned long long>(verdicts[index]));
+    }
+    std::printf("\n");
+    if (budget_ns != 0) {
+        std::printf("late decisions: %llu of %llu (worst overrun %.0f ns, decided by %s); "
+                    "events that arrived after their deadline: %llu\n",
+                    static_cast<unsigned long long>(late_decisions), static_cast<unsigned long long>(stats.decisions),
+                    worst_overrun_ns, late_decisions != 0 ? tg::strategy::to_string(worst_overrun_source) : "-",
+                    static_cast<unsigned long long>(late_arrivals));
+    }
     std::printf("decision_hash=%016llx%s\n", static_cast<unsigned long long>(stats.decision_hash),
                 budget_ns == 0 ? " (reproducible: logic mode)" : " (timing-dependent: deadline on)");
     std::printf("NOTE: latencies are from each event's intended time; virtual-machine numbers are not representative.\n");
@@ -145,6 +202,10 @@ int main(int argc, char** argv) {
         bool lock_memory = false;
         int cpu = -1;
         std::string samples_prefix;
+        std::string model_kind = "inline";
+        std::uint64_t timer_tolerance_ns = 0;
+        std::uint64_t guard_ns = 2'000;
+        tg::strategy::Config config;
         for (int index = 1; index < argc; ++index) {
             const std::string_view arg = argv[index];
             const bool has_value = index + 1 < argc;
@@ -160,11 +221,21 @@ int main(int argc, char** argv) {
                 cpu = static_cast<int>(parse_u64(argv[++index]));
             } else if (arg == "--samples" && has_value) {
                 samples_prefix = argv[++index];
+            } else if (arg == "--model" && has_value) {
+                model_kind = argv[++index];
+            } else if (arg == "--timer-tolerance-ns" && has_value) {
+                timer_tolerance_ns = parse_u64(argv[++index]);
+            } else if (arg == "--guard-ns" && has_value) {
+                guard_ns = parse_u64(argv[++index]);
+            } else if (arg == "--probation-us" && has_value) {
+                config.probation_ns = parse_u64(argv[++index]) * 1'000;
             } else if (arg == "--lock-memory") {
                 lock_memory = true;
             } else {
                 std::fprintf(stderr,
                              "usage: tg_strategy [--gate qnx|inline] [--budget-ns N (0 = no deadline)]\n"
+                             "                   [--model inline|remote] [--timer-tolerance-ns N] [--guard-ns N]\n"
+                             "                   [--probation-us N (bench a model that missed a deadline; 0 = off)]\n"
                              "                   [--priority N] [--cpu N] [--lock-memory] [--timeout-s N]\n"
                              "                   [--samples PREFIX (writes PREFIX_{received,decision,gate_ack}.txt)]\n");
                 return 2;
@@ -204,14 +275,46 @@ int main(int argc, char** argv) {
             tg::rt::set_fifo_priority(priority);
         }
 
+        ModelHook hook;
+#if defined(__QNX__)
+        tg::ipc::RemoteModelClient::Options model_options;
+        model_options.guard_ns = guard_ns;
+        model_options.timer_tolerance_ns = timer_tolerance_ns;
+        tg::ipc::RemoteModelClient remote(model_options);
+        if (model_kind == "remote") {
+            remote.maintain();
+            if (!remote.connected()) {
+                throw std::runtime_error("cannot reach tg_model (is it running?)");
+            }
+            hook.call = &tg::ipc::RemoteModelClient::call;
+            hook.context = &remote;
+            hook.idle = [](void* self) { static_cast<tg::ipc::RemoteModelClient*>(self)->maintain(); };
+            hook.reconnects = [](void* self) { return static_cast<tg::ipc::RemoteModelClient*>(self)->reconnects() - 1; };
+            hook.name = timer_tolerance_ns != 0 ? "remote (tg_model, high-resolution timeout)" : "remote (tg_model)";
+        }
+#else
+        (void)timer_tolerance_ns;
+        (void)guard_ns;
+#endif
+        if (model_kind != "inline" && hook.call == nullptr) {
+            throw std::invalid_argument("unknown or unsupported --model " + model_kind);
+        }
         if (gate_kind == "inline") {
             tg::ipc::InlineGate gate;
-            return run(gate, *segment, budget_ns, "inline", samples_prefix);
+            return run(gate, *segment, budget_ns, "inline", samples_prefix, hook, config);
         }
 #if defined(__QNX__)
         if (gate_kind == "qnx") {
             tg::ipc::QnxGate gate;
-            return run(gate, *segment, budget_ns, "qnx (tg_gate via MsgSend)", samples_prefix);
+            const int rc = run(gate, *segment, budget_ns, "qnx (tg_gate via MsgSend)", samples_prefix, hook, config);
+            if (hook.call != nullptr) {
+                std::printf("remote model reconnect attempts that failed: %llu (last error: %s); "
+                            "longest outage %.0f ns\n",
+                            static_cast<unsigned long long>(remote.failed_reconnects()),
+                            remote.last_errno() != 0 ? std::strerror(remote.last_errno()) : "none",
+                            remote.longest_outage_ns());
+            }
+            return rc;
         }
 #endif
         throw std::invalid_argument("unknown --gate " + gate_kind);

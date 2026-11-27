@@ -379,6 +379,10 @@ def correctness(linux: Path, raw: Path, qnx_samples: Path) -> tuple[str, int, in
     add("Strategy decisions, no deadline (gate in its own process, MsgSend)", ld, qq,
         None if ld is None or qq is None else ld == qq,
         "the isolated gate changes nothing but timing")
+    qr = find(r"decision_hash=([0-9a-f]+)", read(raw / "strategy_logic_remote.txt"))
+    add("Strategy decisions, no deadline (model in its own process too)", ld, qr,
+        None if ld is None or qr is None else ld == qr,
+        "moving the model out of process changes nothing but timing")
     lp = find(r"(orders=\d+ accepted=\d+ rejected=\d+ final_position=-?\d+)", read(linux / "strategy_logic_inline.txt"))
     qp = find(r"(orders=\d+ accepted=\d+ rejected=\d+ final_position=-?\d+)", read(raw / "strategy_logic_qnx.txt"))
     add("Orders and final position (no deadline)", lp, qp, None if lp is None or qp is None else lp == qp)
@@ -558,6 +562,68 @@ def gate_section(raw: Path, samples: Path) -> tuple[str, dict]:
     return html_text, headline
 
 
+FAULT_SETUPS = [
+    ("default", "The design (timeout, benching)"),
+    ("nobench", "No benching"),
+    ("hires", "1 µs timer tolerance"),
+    ("pitfall", "_NTO_CHF_UNBLOCK on the model channel"),
+]
+
+
+def faults_section(raw: Path) -> tuple[str, dict]:
+    rows, bars, headline, mixes = [], [], {}, []
+    for key, label in FAULT_SETUPS:
+        text = read(raw / f"strategy_faults_{key}.txt")
+        inject = read(raw / f"inject_{key}.txt")
+        if not text:
+            continue
+        num = lambda pattern: int(find(pattern, text) or 0)  # noqa: E731
+        decisions = num(r"decisions=(\d+)")
+        answered = num(r"remote model: answered=(\d+)")
+        timeout = num(r"timeout=(\d+)") + num(r"benched=(\d+)")
+        down = num(r"down=(\d+)")
+        invalid = num(r"invalid=(\d+)")
+        early = num(r"fallback_before_l1=(\d+)") + num(r"fallback_before_l2=(\d+)")
+        reconnects = num(r"reconnects=(\d+)")
+        oversized = num(r"rejected_order_quantity=(\d+)")
+        late = find(r"late decisions: (\d+) of", text)
+        late_arrivals = find(r"arrived after their deadline: (\d+)", text)
+        overrun = find(r"worst overrun (\d+) ns", text)
+        faults = {k: int(find(rf"{k}=(\d+)", inject) or 0) for k in ("crash", "hang", "slow", "garbage")}
+        total_faults = sum(faults.values())
+        headline[key] = {"faults": total_faults, "late": int(late) if late else None,
+                         "overrun": float(overrun) if overrun else None, "oversized": oversized,
+                         "crashes": faults["crash"], "reconnects": reconnects, "decisions": decisions}
+        rows.append(
+            f"<tr><th scope=\"row\">{esc(label)}</th>"
+            f"<td>{total_faults:,}</td>"
+            f"<td>{decisions:,}</td><td>{answered:,}</td><td>{timeout + early:,}</td><td>{down:,}</td>"
+            f"<td>{invalid:,}</td><td>{oversized:,}</td><td>{reconnects:,}</td>"
+            f"<td>{fmt_int(late)} ({fmt_ns(float(overrun)) if overrun and int(late or 0) else '–'})</td>"
+            f"<td>{fmt_int(late_arrivals)}</td></tr>")
+        mix = (f"{faults['crash']} crash, {faults['hang']} stalls, {faults['slow']} slow periods, "
+               f"{faults['garbage']} nonsense bursts")
+        mixes.append((label, mix))
+        bars.append(f"<h4>{esc(label)}: {decisions:,} decisions</h4>" + segmented_bar(
+            f"Decision outcomes, {label}",
+            [("model answered in time", answered), ("fallback: model too slow or stalled", timeout + early),
+             ("fallback: model process down", down), ("fallback: impossible answer", invalid)]))
+    if not rows:
+        return '<p class="missing">Fault-injection runs not found.</p>', headline
+    table = ('<table class="num"><thead><tr><th>Setup</th><th>Faults</th><th>Decisions</th>'
+             '<th>Model answered</th><th>Fell back: slow or stalled</th><th>Fell back: process down</th>'
+             '<th>Fell back: impossible answer</th><th>Oversized orders stopped by the gate</th>'
+             '<th>Model restarts seen</th><th>Late decisions, event on time (worst overrun)</th>'
+             '<th>Events that arrived late</th></tr></thead>'
+             f'<tbody>{"".join(rows)}</tbody></table>')
+    common = max({mix for _, mix in mixes}, key=lambda m: sum(1 for _, x in mixes if x == m))
+    others = [f"{esc(label)}: {mix}" for label, mix in mixes if mix != common]
+    caption = f"Faults injected per setup: {common}" + (f" (except {'; '.join(others)})" if others else "") + "."
+    caption += (" Fell back: slow or stalled counts timeouts, decisions made while the model was benched, and"
+                " events that were already late when the model would have been asked.")
+    return (f'<div class="table-wrap">{table}</div><p class="caption">{caption}</p>' + "".join(bars)), headline
+
+
 # ----------------------------------------------------------------------------
 # Page
 
@@ -582,7 +648,8 @@ p{margin:6px 0 12px;max-width:72ch}
 .meta{display:grid;grid-template-columns:max-content 1fr;gap:2px 16px;font-size:13px;color:var(--text-secondary);margin:16px 0}
 .meta dt{color:var(--muted)}.meta dd{margin:0;overflow-wrap:anywhere}
 .notice{background:var(--notice);border-radius:8px;padding:12px 16px;font-size:14px;margin:18px 0;max-width:none}
-.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:24px 0 8px}
+.tiles{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:24px 0 8px}
+@media (max-width:720px){.tiles{grid-template-columns:1fr 1fr}}
 .tile{background:var(--surface-1);border:1px solid var(--border);border-radius:10px;padding:14px 16px}
 .tile .label{font-size:13px;color:var(--text-secondary)}
 .tile .value{font-size:26px;font-weight:620;margin:4px 0 2px;line-height:1.2}
@@ -695,6 +762,7 @@ def build(results: Path) -> Path:
     inversion_html, inv = inversion_section(raw, samples)
     t2t_html, t2t = tick_to_trade_section(raw, samples)
     gate_html, gate = gate_section(raw, samples)
+    faults_html, faults = faults_section(raw)
     model_report = read(REPO / "docs" / "model_report.txt").strip()
 
     def tile(label, value, sub):
@@ -710,6 +778,10 @@ def build(results: Path) -> Path:
         tile("Gate round trip, p50", f"{fmt_ns(gate.get('same_p50'))}",
              f"same CPU; other CPU {fmt_ns(gate.get('cross_p50'))}"),
     ]
+    if "default" in faults:
+        f = faults["default"]
+        tiles.append(tile("Model faults injected while trading", f"{f['faults']:,}",
+                          f"{fmt_int(f['late'])} late decisions; {f['oversized']:,} oversized orders stopped"))
     if "pinned" in t2t and t2t["pinned"]["model_share"] is not None:
         tiles.append(tile("Decisions made by the model in time", f"{t2t['pinned']['model_share'] * 100:.1f}%",
                           "pinned run, 20 µs budget; the rest used the fallback"))
@@ -758,12 +830,24 @@ that is the floor of the inheritance-on line.</p></div>
 or on the other CPU. 100,000 orders each, closed loop.</p>
 <div class="card">{gate_html}</div>
 
-<h2>5. Model quality (offline, out of sample)</h2>
+<h2>5. Fault injection: the model fails, the system does not</h2>
+<p>The model runs in its own process, restarted by a supervisor whenever it dies. Every 50 ms an injector makes it
+crash, stall for 20 ms, run slow for 10 ms or answer nonsense, while the strategy trades at 20,000 events/s with a
+20 µs budget. Each request to the model carries a kernel timeout (<code>TimerTimeout</code>) that ends at the deadline,
+rounded up to the 1 ms clock tick. A model that misses a deadline is benched: the fallback decides without asking it
+for 1 ms, doubling up to 16 ms while it keeps missing, so a stall costs one timeout per probation instead of one per
+event (the run-time assurance pattern of reverting to the safe controller and re-engaging after recovery).
+The model's channel uses <code>_NTO_CHF_FIXED_PRIORITY</code>, so a runaway model never runs at the strategy's
+priority. The last setup shows why <code>_NTO_CHF_UNBLOCK</code> must stay off: with it, a stalled model holds the
+strategy past its deadline despite the timeout.</p>
+<div class="card">{faults_html}</div>
+
+<h2>6. Model quality (offline, out of sample)</h2>
 <p>From <code>docs/model_report.txt</code>, written by the training script. The C++ fixed-point model matches the Python
 reference bit for bit on 1,000 golden vectors (unit test).</p>
 <div class="card"><pre>{esc(model_report) or "docs/model_report.txt not found"}</pre></div>
 
-<h2>6. Method</h2>
+<h2>7. Method</h2>
 <div class="card"><ul>
 <li>Latency is measured from each event's intended time, not from when it happened to be read, so stalls are counted
 (no coordinated omission). Percentiles are nearest-rank over every sample; nothing is bucketed or averaged.</li>

@@ -37,11 +37,15 @@ step "recording, replay and features (seed 42)"
 ./tg_features --input "$REC" --output work/features.csv --horizon 10 >raw/features.txt 2>&1
 cksum work/features.csv >raw/features_cksum.txt 2>&1
 
-step "logic mode (no deadline): inline gate, then tg_gate over MsgSend"
+step "logic mode (no deadline): inline gate, tg_gate over MsgSend, then the model in its own process too"
 run_pipeline logic_inline "" "--gate inline --budget-ns 0"
 ./tg_gate >raw/gate_logic.txt 2>&1 &
 sleep 1
 run_pipeline logic_qnx "" "--gate qnx --budget-ns 0"
+./tg_model >raw/model_logic.txt 2>&1 &
+sleep 1
+run_pipeline logic_remote "" "--gate qnx --model remote --budget-ns 0"
+slay -f -Q tg_model >/dev/null 2>&1
 stop_gate
 
 step "timed tick-to-trade, 20 us budget: unpinned, then pinned"
@@ -65,5 +69,8 @@ stop_gate
 
 step "priority-inversion A/B"
 SAMPLES=samples sh ./inversion_ab.sh >raw/inversion.txt 2>&1
+
+step "fault injection: model crashes, stalls, runs slow and answers nonsense"
+REC="$REC" sh ./faults.sh >raw/faults.txt 2>&1
 
 step "done"

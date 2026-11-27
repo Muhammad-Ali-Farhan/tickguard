@@ -65,6 +65,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "QNX")
 
   add_executable(tg_inversion apps/tg_inversion/main.cpp)
   target_link_libraries(tg_inversion PRIVATE tickguard_core Threads::Threads)
+
+  add_executable(tg_model apps/tg_model/main.cpp)
+  target_link_libraries(tg_model PRIVATE tickguard_core)
+
+  add_executable(tg_inject tools/tg_inject/main.cpp)
+  target_link_libraries(tg_inject PRIVATE tickguard_core)
 endif()
 
 enable_testing()

@@ -61,6 +61,7 @@ flowchart LR
 | `tg_strategy` | Decodes events in place, updates a flat order book, computes features, runs the fixed-point MLP under a per-event deadline, and sends orders to the gate. |
 | `tg_gate` | Per-order, position, notional and rate limits plus a kill switch. It answers `MsgSend` requests with `MsgReply` and takes kill and resume as pulses. |
 | `tg_inversion` | The priority-inversion A/B experiment. |
+| `tg_model`, `tg_inject` | The model in its own process, and the injector that makes it fail. |
 | `tg_gate_bench` | Measures the cost of putting the gate in its own process, and checks the kill switch over 1,000 trials. |
 | `tg_gen`, `tg_replay`, `tg_features` | Synthetic market generator, replay verifier and feature exporter. |
 
@@ -124,7 +125,22 @@ builds one self-contained HTML report with the charts and raw data.
    - Pinned (feed on CPU 0, strategy and gate on CPU 1) vs unpinned.
    - Also counts how often the model met the deadline and how often the fallback
      was used, and at which layer.
-3. **Cost of isolating the gate.**
+3. **Fault injection: the model fails, the system does not.**
+   - The model runs in its own process (`tg_model`), restarted by a supervisor whenever it dies.
+   - `tg_inject` makes it crash, stall, run slow or answer nonsense every 50 ms while the strategy trades.
+   - Every request carries a kernel timeout (`TimerTimeout`) that ends at the event's deadline,
+     rounded up to the 1 ms clock tick. Impossible answers are caught by the strategy; oversized
+     orders the model asks for are stopped by the gate.
+   - A model that misses a deadline is benched: the fallback decides without asking it for 1 ms,
+     doubling up to 16 ms while it keeps missing, and an answer in time restores it. A stall then
+     costs one timeout per probation, not one per event.
+   - The model's channel uses `_NTO_CHF_FIXED_PRIORITY`: the untrusted model must never run at the
+     strategy's priority. This is the opposite of the gate, which must inherit.
+   - Three contrast runs: the model asked on every event (no benching); a 1 µs timer tolerance
+     (timeouts end on time, but in the virtual machine each call cost about 20 µs, the whole
+     budget); and a model channel with `_NTO_CHF_UNBLOCK`, which lets a stalled model hold the
+     strategy past its deadline despite the timeout.
+4. **Cost of isolating the gate.**
    - The same risk check called in-process, and through `MsgSend` with the client on
      the same CPU, unpinned, or on the other CPU.
    - Reported as *added* latency at each percentile.
@@ -176,12 +192,13 @@ Presets: `linux-debug`, `linux-asan` (ASan + UBSan), `linux-release`, `qnx-x86_6
 **1. Build the image.** Use `mkqnximage --type=qemu --arch=x86_64` from SDP 8.0, with
 `--ssh-ident` pointing at your public key so `root` can log in with it.
 
-**2. Start the VM.** The command used for every run so far forwards port 2222 to
-the VM's ssh. It uses user-mode networking, which avoids bridge/DHCP conflicts under
+**2. Start the VM.** Use at least 3 vCPUs: CPU 0 runs the feed, CPU 1 the strategy,
+gate and model, and CPU 2 is the housekeeping core for the model's supervisor and the
+fault injector. The command below forwards port 2222 to the VM's ssh. It uses user-mode networking, which avoids bridge/DHCP conflicts under
 WSL2:
 
 ```bash
-qemu-system-x86_64 -smp 2 -enable-kvm -cpu host -m 1G \
+qemu-system-x86_64 -smp 4 -enable-kvm -cpu host -m 1G \
   -drive file=output/disk-qemu.vmdk,if=ide,id=drv0 \
   -netdev user,id=net0,hostfwd=tcp::2222-:22 -device virtio-net-pci,netdev=net0 \
   -kernel output/ifs.bin \
