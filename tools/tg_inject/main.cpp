@@ -128,6 +128,9 @@ int main(int argc, char** argv) {
                     std::fflush(stdout);
                 }
             };
+            if (fault == Fault::crash && coid != -1) {
+                say("crash the model");  // before the pulse, so this line comes before the model's own
+            }
             if (coid == -1 || MsgSendPulse(coid, -1, _PULSE_CODE_MINAVAIL + static_cast<int>(fault), value) == -1) {
                 if (coid != -1 && first_pulse_errno == 0) {
                     first_pulse_errno = errno;
@@ -142,7 +145,7 @@ int main(int argc, char** argv) {
                 ++sent[static_cast<int>(fault)];
                 char line[96];
                 if (fault == Fault::crash) {
-                    std::snprintf(line, sizeof(line), "crash the model");
+                    line[0] = '\0';  // already said
                 } else if (fault == Fault::hang) {
                     std::snprintf(line, sizeof(line), "freeze the model for %d ms", value);
                 } else if (fault == Fault::slow) {
@@ -150,7 +153,9 @@ int main(int argc, char** argv) {
                 } else {
                     std::snprintf(line, sizeof(line), "make the model answer garbage %d times", value);
                 }
-                say(line);
+                if (line[0] != '\0') {
+                    say(line);
+                }
                 if (fault == Fault::crash) {
                     crashed = true;
                     name_close(coid);

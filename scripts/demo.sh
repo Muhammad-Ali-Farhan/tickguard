@@ -103,7 +103,7 @@ start_gate ""
 sleep 1
 ./tg_feed --recording "$REC" --rate 5000 --priority 30 --cpu 0 >/dev/null 2>&1 &
 ./tg_inject --duration-ms 17000 --interval-ms 1500 --crash-at-ms 7000 --start-delay-ms 1000 \
-    --priority 40 --cpu 2 --verbose | grep -v 'fault parameters' &
+    --priority 40 --cpu 2 --verbose &
 inject=$!
 ./tg_strategy --gate qnx --model remote --budget-ns 20000 --probation-us 1000 --priority 30 --cpu 1 \
     --progress-ms 2000 | grep -E '^\[|^remote model:|^gate verdicts'
