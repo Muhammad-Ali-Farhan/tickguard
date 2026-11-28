@@ -245,6 +245,7 @@ tools/       tg_gen, tg_features, tg_kill, tg_inject, train/ (model training), r
 include/     header-only core: book, replay format, sim, model, strategy, risk, ipc, rt, time, metrics
 tests/       self-contained test runner (no third-party dependencies; same binary on Linux and QNX)
 scripts/     report.sh, target_suite.sh, inversion_ab.sh, faults.sh, qemu_inversion.sh,
+             demo.sh (the guided tour from the demo video: counts and hashes, no timings),
              diag_*.sh (the measurements behind the timer and CPU choices for the model process)
 docs/        priority_inversion.md, model_report.txt
 ```

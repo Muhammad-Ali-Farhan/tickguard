@@ -55,6 +55,7 @@ int main(int argc, char** argv) {
         int garbage_replies = 40;
         int priority = 40;
         int cpu = -1;
+        bool verbose = false;
         for (int index = 1; index < argc; ++index) {
             const std::string_view arg = argv[index];
             const bool has_value = index + 1 < argc;
@@ -76,10 +77,12 @@ int main(int argc, char** argv) {
                 priority = static_cast<int>(parse_u64(argv[++index]));
             } else if (arg == "--cpu" && has_value) {
                 cpu = static_cast<int>(parse_u64(argv[++index]));
+            } else if (arg == "--verbose") {
+                verbose = true;
             } else {
                 std::fprintf(stderr,
                              "usage: tg_inject [--duration-ms N] [--interval-ms N] [--crash-at-ms N] [--start-delay-ms N] [--hang-ms N]\n"
-                             "                 [--slow-ms N] [--garbage-replies N] [--priority N] [--cpu N]\n");
+                             "                 [--slow-ms N] [--garbage-replies N] [--priority N] [--cpu N] [--verbose]\n");
                 return 2;
             }
         }
@@ -119,17 +122,35 @@ int main(int argc, char** argv) {
                               : fault == Fault::slow ? slow_ms
                               : fault == Fault::garbage ? garbage_replies
                                                         : 0;
+            const auto say = [&](const char* what) {
+                if (verbose) {
+                    std::printf("tg_inject: [%5.1f s] %s\n", elapsed_ms / 1e3, what);
+                    std::fflush(stdout);
+                }
+            };
             if (coid == -1 || MsgSendPulse(coid, -1, _PULSE_CODE_MINAVAIL + static_cast<int>(fault), value) == -1) {
                 if (coid != -1 && first_pulse_errno == 0) {
                     first_pulse_errno = errno;
                 }
                 ++skipped;  // model not (yet) back: try again next round
+                say("the model is not back yet, nothing to send");
                 if (coid != -1) {
                     name_close(coid);
                     coid = -1;
                 }
             } else {
                 ++sent[static_cast<int>(fault)];
+                char line[96];
+                if (fault == Fault::crash) {
+                    std::snprintf(line, sizeof(line), "crash the model");
+                } else if (fault == Fault::hang) {
+                    std::snprintf(line, sizeof(line), "freeze the model for %d ms", value);
+                } else if (fault == Fault::slow) {
+                    std::snprintf(line, sizeof(line), "slow the model down for %d ms", value);
+                } else {
+                    std::snprintf(line, sizeof(line), "make the model answer garbage %d times", value);
+                }
+                say(line);
                 if (fault == Fault::crash) {
                     crashed = true;
                     name_close(coid);

@@ -79,7 +79,7 @@ run_ssh "rm -rf $remote && mkdir -p $remote/data"
 for name in tg_tests tg_gen tg_replay tg_features tg_feed tg_strategy tg_gate tg_gate_bench tg_inversion tg_model tg_inject; do
     run_ssh "cat > $remote/$name && chmod +x $remote/$name" <"$qnx/$name"
 done
-for script in target_suite.sh inversion_ab.sh faults.sh; do
+for script in target_suite.sh inversion_ab.sh faults.sh demo.sh; do
     run_ssh "cat > $remote/$script" <"$repo/scripts/$script"
 done
 run_ssh "cat > $remote/data/model_golden.csv" <"$repo/tests/data/model_golden.csv"

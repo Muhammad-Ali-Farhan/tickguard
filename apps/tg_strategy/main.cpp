@@ -39,6 +39,15 @@ std::uint64_t parse_u64(const char* text) {
     return value;
 }
 
+// 1234567 -> "1,234,567"
+std::string with_commas(std::uint64_t value) {
+    std::string digits = std::to_string(value);
+    for (auto at = static_cast<std::ptrdiff_t>(digits.size()) - 3; at > 0; at -= 3) {
+        digits.insert(static_cast<std::size_t>(at), ",");
+    }
+    return digits;
+}
+
 struct ModelHook {
     tg::strategy::RemoteModel call{nullptr};  // nullptr: built-in model
     void* context{nullptr};
@@ -49,7 +58,8 @@ struct ModelHook {
 
 template <typename Gate>
 int run(Gate& gate, tg::ipc::FeedSegment& segment, std::uint64_t budget_ns, const char* gate_name,
-        const std::string& samples_prefix, const ModelHook& hook, const tg::strategy::Config& config) {
+        const std::string& samples_prefix, const ModelHook& hook, const tg::strategy::Config& config,
+        std::uint64_t progress_ms) {
     const std::span<const std::byte> recording = segment.recording();
     const auto event_count = segment.control.event_count;
     const double ticks_per_ns = static_cast<double>(tg::clock::ticks_per_second()) / 1e9;
@@ -81,6 +91,38 @@ int run(Gate& gate, tg::ipc::FeedSegment& segment, std::uint64_t budget_ns, cons
     std::uint64_t processed = 0;
     std::uint64_t earlier_than_intended = 0;  // cross-CPU clock skew made received < intended
 
+    // --progress-ms: a running tally for watching a run live (counts only, no latencies).
+    const auto progress_ticks =
+        static_cast<std::uint64_t>(static_cast<double>(progress_ms) * 1e6 * ticks_per_ns);
+    const auto started = tg::clock::now();
+    auto next_progress = started + progress_ticks;
+    const auto report_progress = [&] {
+        if (progress_ticks == 0) {
+            return;
+        }
+        const auto now = tg::clock::now();
+        if (static_cast<std::int64_t>(now - next_progress) < 0) {
+            return;
+        }
+        next_progress += progress_ticks;
+        const auto& s = strategy.stats();
+        std::uint64_t stopped = 0;
+        for (std::size_t index = 0; index < tg::risk::VerdictCount; ++index) {
+            stopped += index == static_cast<std::size_t>(tg::risk::Verdict::accepted) ? 0 : verdicts[index];
+        }
+        std::printf("[%5.1f s] %s decisions | model %s | fallback %s", tg::clock::interval_ns(started, now) / 1e9,
+                    with_commas(s.decisions).c_str(), with_commas(s.model_complete).c_str(),
+                    with_commas(s.decisions - s.model_complete).c_str());
+        if (hook.call != nullptr) {
+            std::printf(" (benched %s, timeout %s, down %s, impossible %s) | reconnects %llu",
+                        with_commas(s.remote_benched).c_str(), with_commas(s.remote_timeout).c_str(),
+                        with_commas(s.remote_down).c_str(), with_commas(s.remote_invalid).c_str(),
+                        static_cast<unsigned long long>(hook.reconnects != nullptr ? hook.reconnects(hook.context) : 0));
+        }
+        std::printf(" | gate stopped %s\n", with_commas(stopped).c_str());
+        std::fflush(stdout);
+    };
+
     segment.control.consumer_ready.store(1, std::memory_order_release);
     while (true) {
         const std::size_t count = segment.ring.consume_batch(batch, 64);
@@ -88,6 +130,7 @@ int run(Gate& gate, tg::ipc::FeedSegment& segment, std::uint64_t budget_ns, cons
             if (hook.idle != nullptr) {
                 hook.idle(hook.context);
             }
+            report_progress();
             if (segment.control.producer_done.load(std::memory_order_acquire) != 0 &&
                 segment.ring.size_approx() == 0) {
                 break;
@@ -127,6 +170,7 @@ int run(Gate& gate, tg::ipc::FeedSegment& segment, std::uint64_t budget_ns, cons
             }
             ++processed;
         }
+        report_progress();
     }
     segment.control.consumer_done.store(1, std::memory_order_release);
 
@@ -205,6 +249,7 @@ int main(int argc, char** argv) {
         std::string model_kind = "inline";
         std::uint64_t timer_tolerance_ns = 0;
         std::uint64_t guard_ns = 2'000;
+        std::uint64_t progress_ms = 0;
         tg::strategy::Config config;
         for (int index = 1; index < argc; ++index) {
             const std::string_view arg = argv[index];
@@ -229,6 +274,8 @@ int main(int argc, char** argv) {
                 guard_ns = parse_u64(argv[++index]);
             } else if (arg == "--probation-us" && has_value) {
                 config.probation_ns = parse_u64(argv[++index]) * 1'000;
+            } else if (arg == "--progress-ms" && has_value) {
+                progress_ms = parse_u64(argv[++index]);
             } else if (arg == "--lock-memory") {
                 lock_memory = true;
             } else {
@@ -237,6 +284,7 @@ int main(int argc, char** argv) {
                              "                   [--model inline|remote] [--timer-tolerance-ns N] [--guard-ns N]\n"
                              "                   [--probation-us N (bench a model that missed a deadline; 0 = off)]\n"
                              "                   [--priority N] [--cpu N] [--lock-memory] [--timeout-s N]\n"
+                             "                   [--progress-ms N (print a running tally of decisions)]\n"
                              "                   [--samples PREFIX (writes PREFIX_{received,decision,gate_ack}.txt)]\n");
                 return 2;
             }
@@ -301,12 +349,13 @@ int main(int argc, char** argv) {
         }
         if (gate_kind == "inline") {
             tg::ipc::InlineGate gate;
-            return run(gate, *segment, budget_ns, "inline", samples_prefix, hook, config);
+            return run(gate, *segment, budget_ns, "inline", samples_prefix, hook, config, progress_ms);
         }
 #if defined(__QNX__)
         if (gate_kind == "qnx") {
             tg::ipc::QnxGate gate;
-            const int rc = run(gate, *segment, budget_ns, "qnx (tg_gate via MsgSend)", samples_prefix, hook, config);
+            const int rc =
+                run(gate, *segment, budget_ns, "qnx (tg_gate via MsgSend)", samples_prefix, hook, config, progress_ms);
             if (hook.call != nullptr) {
                 std::printf("remote model reconnect attempts that failed: %llu (last error: %s); "
                             "longest outage %.0f ns\n",
