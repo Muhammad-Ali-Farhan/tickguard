@@ -182,9 +182,18 @@ Rebuild it with `tools/train/build_model.sh` (needs numpy; see
 
 ## Building and running
 
-**Requirements:**
-- CMake ≥ 3.25, Ninja, a C++20 compiler, Python 3.
-- QNX SDP 8.0, for the QNX build and the target.
+**Tested with:**
+
+| | |
+|---|---|
+| QNX version | QNX SDP 8.0, QNX OS 8.0.0 |
+| Target | QEMU/KVM, x86_64, 4 vCPUs (at least 3), 1 GB, image built with `mkqnximage` (below) |
+| QNX toolchain | `q++` (GCC 12.2.0) with LLVM libc++, target `gcc_ntox86_64_cxx` (`cmake/qnx.cmake`) |
+| Host | Ubuntu on WSL2, CMake ≥ 3.25, Ninja, Python 3 |
+| Linux reference | GCC 13.3, preset `linux-release` |
+
+The `qnx-aarch64le` preset cross-compiles for `gcc_ntoaarch64le_cxx`; it has not been run
+on an aarch64 QNX target.
 
 ```bash
 # Linux reference build and tests
@@ -205,8 +214,8 @@ Presets: `linux-debug`, `linux-asan` (ASan + UBSan), `linux-release`, `qnx-x86_6
 
 **2. Start the VM.** Use at least 3 vCPUs: CPU 0 runs the feed, CPU 1 the strategy,
 gate and model, and CPU 2 is the housekeeping core for the model's supervisor and the
-fault injector. The command below forwards port 2222 to the VM's ssh. It uses user-mode networking, which avoids bridge/DHCP conflicts under
-WSL2:
+fault injector. The command below forwards port 2222 to the VM's ssh. It uses user-mode
+networking, which avoids bridge/DHCP conflicts under WSL2:
 
 ```bash
 qemu-system-x86_64 -smp 4 -enable-kvm -cpu host -m 1G \
