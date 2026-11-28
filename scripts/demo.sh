@@ -7,6 +7,7 @@ cd "$(dirname "$0")" || exit 1
 STOP=work/demo.stop
 mkdir -p work
 rm -f work/demo_*.l2bin work/demo_*.l2bin.l2chk 2>/dev/null
+sync  # the target's file system frees deleted space only at its next sync
 REC=work/demo_$$.l2bin  # a fresh name each run, so an old file can never be in the way
 GATE=""
 

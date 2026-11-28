@@ -95,7 +95,7 @@ for dir in raw samples; do
 done
 # The target's /tmp is small: drop the copied samples and the work files (recordings,
 # features, logs), and keep the programs and scripts for demo.sh.
-run_ssh "rm -rf $remote/samples $remote/work $remote/*.log $remote/inversion_*.txt"
+run_ssh "rm -rf $remote/samples $remote/work $remote/*.log $remote/inversion_*.txt && sync"
 
 step "building the report"
 python3 "$repo/tools/report/make_report.py" "$out"
