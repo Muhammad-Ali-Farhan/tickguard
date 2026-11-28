@@ -4,9 +4,10 @@
 # A guided tour for the demo video: it pauses before each part (press Enter) and prints
 # counts and hashes only, no latency numbers. Needs 4 CPUs, like faults.sh.
 cd "$(dirname "$0")" || exit 1
-REC=work/demo.l2bin
 STOP=work/demo.stop
 mkdir -p work
+rm -f work/demo_*.l2bin work/demo_*.l2bin.l2chk 2>/dev/null
+REC=work/demo_$$.l2bin  # a fresh name each run, so an old file can never be in the way
 GATE=""
 
 say() { printf '\n\033[1m%s\033[0m\n' "$*"; }
@@ -66,7 +67,14 @@ echo "Expected, from the Linux reference build:"
 echo "  recording_fnv1a64=bc6d17a09d891ba2  final_state_hash=b30c7999c5825965  decision_hash=ebdc74fef80822f5"
 echo
 echo "On QNX:"
-./tg_gen --output "$REC" --seed 42 | grep -o 'recording_fnv1a64=[0-9a-f]*' | sed 's/^/  /'
+if ! ./tg_gen --output "$REC" --seed 42 >work/demo_gen.txt 2>&1; then
+    cat work/demo_gen.txt
+    df -k "$PWD"
+    echo "Could not write the recording; stopping here."
+    cleanup
+    exit 1
+fi
+grep -o 'recording_fnv1a64=[0-9a-f]*' work/demo_gen.txt | sed 's/^/  /'
 ./tg_replay "$REC" | grep -E 'final_state_hash|REPLAY' | sed 's/^/  /'
 start_gate ""
 ./tg_model >/dev/null 2>&1 &
