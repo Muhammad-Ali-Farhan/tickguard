@@ -97,7 +97,7 @@ sleep 1
     --priority 40 --cpu 2 --verbose | grep -v 'fault parameters' &
 inject=$!
 ./tg_strategy --gate qnx --model remote --budget-ns 20000 --probation-us 1000 --priority 30 --cpu 1 \
-    --progress-ms 2000 | grep -E '^\[|^remote model|^gate verdicts'
+    --progress-ms 2000 | grep -E '^\[|^remote model:|^gate verdicts'
 wait "$inject"
 touch "$STOP"
 slay -f -Q tg_model >/dev/null 2>&1
