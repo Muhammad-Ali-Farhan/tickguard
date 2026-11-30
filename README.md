@@ -148,8 +148,8 @@ builds one self-contained HTML report with the charts and raw data.
    - The model's channel uses `_NTO_CHF_FIXED_PRIORITY`: the untrusted model must never run at the
      strategy's priority. This is the opposite of the gate, which must inherit.
    - Three contrast runs: the model asked on every event (no benching); a 1 µs timer tolerance
-     (timeouts end on time, but in the virtual machine each call cost about 20 µs, the whole
-     budget); and a model channel with `_NTO_CHF_UNBLOCK`, which lets a stalled model hold the
+     (timeouts end on time, but in the virtual machine each call became so slow that it used up
+     the whole budget); and a model channel with `_NTO_CHF_UNBLOCK`, which lets a stalled model hold the
      strategy past its deadline despite the timeout.
 4. **Cost of isolating the gate.**
    - The same risk check called in-process, and through `MsgSend` with the client on
