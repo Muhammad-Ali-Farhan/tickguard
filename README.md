@@ -68,7 +68,7 @@ flowchart LR
 | `tg_gate` | Per-order, position, notional and rate limits plus a kill switch. It answers `MsgSend` requests with `MsgReply` and takes kill and resume as pulses. |
 | `tg_inversion` | The priority-inversion A/B experiment. |
 | `tg_model`, `tg_inject` | The model in its own process, and the injector that makes it fail. |
-| `tg_gate_bench` | Measures the cost of putting the gate in its own process, and checks the kill switch over 1,000 trials. |
+| `tg_gate_bench` | Exercises the gate in its own process and checks the kill switch over 1,000 trials. |
 | `tg_gen`, `tg_replay`, `tg_features` | Synthetic market generator, replay verifier and feature exporter. |
 
 ## QNX features used
@@ -147,19 +147,14 @@ builds one self-contained HTML report with the charts and raw data.
      costs one timeout per probation, not one per event.
    - The model's channel uses `_NTO_CHF_FIXED_PRIORITY`: the untrusted model must never run at the
      strategy's priority. This is the opposite of the gate, which must inherit.
-   - Three contrast runs: the model asked on every event (no benching); a 1 µs timer tolerance
-     (timeouts end on time, but in the virtual machine each call became so slow that it used up
-     the whole budget); and a model channel with `_NTO_CHF_UNBLOCK`, which lets a stalled model hold the
-     strategy past its deadline despite the timeout.
-4. **Cost of isolating the gate.**
-   - The same risk check called in-process, and through `MsgSend` with the client on
-     the same CPU, unpinned, or on the other CPU.
-   - Reported as *added* latency at each percentile.
+   - Three contrast runs: the model asked on every event (no benching); an explicit timer
+     tolerance (`--timer-tolerance-ns`); and a model channel with `_NTO_CHF_UNBLOCK`, which lets
+     a stalled model hold the strategy past its deadline despite the timeout.
 
 All measurements so far come from a QEMU/KVM virtual machine. They show
 behaviour and relative effects, not real-hardware performance, and the report says
-so on its first screen. Measured timings are left out of this README until
-publication is approved under the QNX non-commercial license.
+so on its first screen. Following the organizers' guidance on the QNX license, this
+README publishes no performance figures or comparisons for QNX itself.
 
 ## The model
 
